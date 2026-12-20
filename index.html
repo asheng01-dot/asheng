@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>视图工坊 ViewCraft · 工程制图学习工具</title>
+<link rel="stylesheet" href="./src/styles.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js",
+    "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
+  }
+}
+</script>
+</head>
+<body data-mode="build">
+<header>
+  <div class="brand">视图工坊 <span>ViewCraft · 工程制图学习工具</span></div>
+  <div class="tabs">
+    <button id="tab-build" class="tab active">🧱 搭积木 → 三视图</button>
+    <button id="tab-draw" class="tab">✏️ 画三视图 → 三维</button>
+  </div>
+  <div class="toolbar">
+    <div class="group modes build-only">
+      <button id="mode-build" class="mode active" title="快捷键 B">建造</button>
+      <button id="mode-del" class="mode" title="快捷键 D">删除</button>
+      <button id="mode-orbit" class="mode" title="快捷键 O">漫游</button>
+    </div>
+    <div class="group build-only">
+      <label class="sel">积木尺寸
+        长<select id="brush-w"></select>
+        宽<select id="brush-d"></select>
+        高<select id="brush-h"></select>
+      </label>
+    </div>
+    <div class="group build-only">
+      <button id="btn-undo" title="Ctrl+Z">撤销</button>
+      <button id="btn-clear">清空</button>
+      <select id="examples" title="加载示例模型"></select>
+    </div>
+    <div class="group build-only">
+      <label><input type="checkbox" id="tg-hidden" checked>虚线</label>
+      <label><input type="checkbox" id="tg-guides" checked>对齐参考线</label>
+    </div>
+    <div class="group">
+      <button data-cam="iso">立体</button>
+      <button data-cam="front">主视</button>
+      <button data-cam="top">俯视</button>
+      <button data-cam="left">左视</button>
+    </div>
+    <div class="group exports build-only">
+      <button id="exp-svg">导出SVG图纸</button>
+      <button id="exp-dxf">导出DXF</button>
+      <button id="exp-stl">导出STL</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section id="viewport">
+    <div id="viewport-hint"></div>
+  </section>
+
+  <aside id="panel">
+    <!-- ======== 搭积木模式面板 ======== -->
+    <div id="sheet-section">
+      <h2>三视图 <small>第一角投影（GB）· 自动生成</small></h2>
+      <div id="sheet"></div>
+      <h2>积木清单 <span id="stats" class="stats"></span></h2>
+      <ul id="boxlist"></ul>
+      <div id="legend">
+        <b>图线</b>：<span class="lg-vis">粗实线</span> 可见轮廓 ·
+        <span class="lg-hid">虚线</span> 不可见轮廓 ·
+        <span class="lg-guide">细线</span> 对齐参考（长对正 · 高平齐 · 宽相等）
+      </div>
+    </div>
+
+    <!-- ======== 画三视图模式面板 ======== -->
+    <div id="draw-panel" hidden>
+      <div class="draw-tools">
+        <span class="dt-label">工具</span>
+        <label class="tool"><input type="radio" name="dtool" value="paint" checked><span class="tbtn tp">涂</span></label>
+        <label class="tool"><input type="radio" name="dtool" value="erase"><span class="tbtn te">擦</span></label>
+        <label class="tool"><input type="radio" name="dtool" value="dig"><span class="tbtn td">挖</span></label>
+        <label class="tool"><input type="radio" name="dtool" value="fill"><span class="tbtn tf">补</span></label>
+        <select id="draw-demo" title="加载演示">
+          <option value="">演示…</option>
+          <option value="lshape">L形块（纯涂）</option>
+          <option value="pierce">穿孔块（纯涂）</option>
+          <option value="notch">凹槽块（涂+挖+补）</option>
+        </select>
+        <button id="draw-undo" title="Ctrl+Z">撤销</button>
+        <button id="draw-clear">清空</button>
+      </div>
+
+      <div class="draw-ulbar">
+        <span id="ul-target">当前: 主视图</span>
+        <label>不透明度<input type="range" id="ul-opacity" min="0" max="1" step="0.05" value="0.5"></label>
+        <label>缩放<input type="range" id="ul-zoom" min="0.2" max="5" step="0.05" value="1"></label>
+        <button id="ul-set">📷 上传底图</button>
+        <button id="ul-del">移除底图</button>
+      </div>
+
+      <div class="draw-grid">
+        <div class="dcell" data-view="front">
+          <div class="dhead">主视图 <span class="dsub">长×高</span>
+            <button data-ulfor="front" title="给主视图上传底图">📷</button>
+            <button data-clearv="front" title="清空主视图涂色">✕</button>
+          </div>
+          <canvas id="cv-front"></canvas>
+        </div>
+        <div class="dcell" data-view="left">
+          <div class="dhead">左视图 <span class="dsub">右方=物体前面</span>
+            <button data-ulfor="left" title="给左视图上传底图">📷</button>
+            <button data-clearv="left" title="清空左视图涂色">✕</button>
+          </div>
+          <canvas id="cv-left"></canvas>
+        </div>
+        <div class="dcell" data-view="top">
+          <div class="dhead">俯视图 <span class="dsub">下方=物体前面</span>
+            <button data-ulfor="top" title="给俯视图上传底图">📷</button>
+            <button data-clearv="top" title="清空俯视图涂色">✕</button>
+          </div>
+          <canvas id="cv-top"></canvas>
+        </div>
+      </div>
+
+      <div class="draw-actions">
+        <button id="draw-load" class="primary">→ 生成积木并进入搭建编辑器</button>
+      </div>
+      <div id="draw-stats"></div>
+      <div id="draw-hint"></div>
+      <details id="draw-sheet-box">
+        <summary>自动生成的标准三视图（由当前实体反推，含虚线）</summary>
+        <div id="draw-sheet"></div>
+      </details>
+      <input type="file" id="ul-file" accept="image/*" hidden>
+    </div>
+  </aside>
+</main>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
