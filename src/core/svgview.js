@@ -102,6 +102,36 @@ export function composeSheet(views, opts = {}) {
     }
   }
 
+  // —— 剖切符号 A-A（点划线 + 投射箭头 + 字母）——
+  if (o.cut) {
+    const cut = o.cut;
+    const O = cut.viewId === 'top' ? T : F;
+    const Vw = cut.viewId === 'top' ? Tw : Fw;
+    const Vh = cut.viewId === 'top' ? Th : Fh;
+    let lx1, ly1, lx2, ly2;
+    if (cut.orient === 'v') { lx1 = lx2 = O.x + cut.pos * S; ly1 = O.y - 7; ly2 = O.y + Vh + 7; }
+    else {
+      // 主视图：v 向上 → 屏幕 y = O.y + (V-pos)*S；俯视图：行 = k = pos
+      const vv = cut.viewId === 'top' ? cut.pos : (Vh / S - cut.pos);
+      ly1 = ly2 = O.y + vv * S; lx1 = O.x - 7; lx2 = O.x + Vw + 7;
+    }
+    const [ax, ay] = cut.arrow || [1, 0];
+    const lbl = cut.label || 'A';
+    const arrow = (x, y) => {
+      const s = Math.max(5, S * 0.5);
+      const px = -ay, py = ax; // 垂直于箭头方向
+      return `<polygon points="${x + ax * s},${y + ay * s} ${x - ax * s * 0.4 + px * s * 0.45},${y - ay * s * 0.4 + py * s * 0.45} ${x - ax * s * 0.4 - px * s * 0.45},${y - ay * s * 0.4 - py * s * 0.45}"/>`;
+    };
+    parts.push(
+      `<g class="vc-cut">` +
+      `<line x1="${lx1}" y1="${ly1}" x2="${lx2}" y2="${ly2}"/>` +
+      arrow(lx1, ly1) + arrow(lx2, ly2) +
+      `<text x="${lx1 + ax * S * 1.1 - ay * S * 0.9}" y="${ly1 + ay * S * 1.1 + ax * S * 0.9 + 4}" text-anchor="middle">${lbl}</text>` +
+      `<text x="${lx2 + ax * S * 1.1 - ay * S * 0.9}" y="${ly2 + ay * S * 1.1 + ax * S * 0.9 + 4}" text-anchor="middle">${lbl}</text>` +
+      `</g>`
+    );
+  }
+
   // —— 视图名称 ——
   if (o.showLabels) {
     parts.push(
@@ -130,9 +160,96 @@ export function composeSheet(views, opts = {}) {
     `.vc-hid line{stroke:#5c6b7a;stroke-width:${hidW.toFixed(2)};stroke-dasharray:${dash}}` +
     `.vc-guide line{stroke:#9db4c6;stroke-width:0.7;stroke-dasharray:4 3}` +
     `.vc-guide line.vc-mitre{stroke:#8aa2b6;stroke-width:0.9;stroke-dasharray:6 3}` +
+    `.vc-cut line{stroke:#d0342c;stroke-width:1.7;stroke-dasharray:${(S * 0.8).toFixed(1)} ${(S * 0.22).toFixed(1)} ${(S * 0.18).toFixed(1)} ${(S * 0.22).toFixed(1)}}` +
+    `.vc-cut polygon{fill:#d0342c}` +
+    `.vc-cut text{fill:#d0342c;font-weight:700;font-size:${Math.max(11, S * 0.95)}px}` +
     `.vc-label text{fill:#3c4a58}` +
     `</style>`);
   parts.push(`</svg>`);
 
+  return {
+    svg: parts.join(''), width: W, height: H,
+    layout: { S, M, G, F, T, L: Lp, Fw, Fh, Tw, Th, Lw, Lh, W, H },
+  };
+}
+
+// ============================================================
+// 剖视图 + 断面图 合成图纸（含 45° 剖面线）
+// ============================================================
+
+const SECTION_VIEW_WORDS = {
+  left: '向左投射', right: '向右投射', top: '向下投射',
+  bottom: '向上投射', front: '向前投射', back: '向后投射',
+};
+
+/**
+ * @param {object} sec computeSection 的结果
+ * @param {object} opts {cell, label}
+ */
+export function composeSectionSheet(sec, opts = {}) {
+  const S = opts.cell ?? 14;
+  const lbl = opts.label || 'A';
+  const lv = sec.lines;
+  // 断面区域范围
+  let ru0 = Infinity, ru1 = -Infinity, rv0 = Infinity, rv1 = -Infinity;
+  for (const kk of sec.region) {
+    const p = kk.split(',');
+    const u = +p[0], v = +p[1];
+    ru0 = Math.min(ru0, u); ru1 = Math.max(ru1, u + 1);
+    rv0 = Math.min(rv0, v); rv1 = Math.max(rv1, v + 1);
+  }
+  const RU = ru1 - ru0, RV = rv1 - rv0;
+
+  const gap = S * 3;
+  const M = 22;
+  const LB = S * 1.7;
+  const P1 = { x: M, y: M };                       // 剖视图
+  const P2 = { x: M + lv.U * S + gap, y: M };      // 断面图
+  const W = Math.ceil(M + lv.U * S + gap + RU * S + M);
+  const H = Math.ceil(M + Math.max(lv.V, RV) * S + LB + M * 0.4);
+
+  const visW = Math.max(1.5, Math.min(2.6, S * 0.13));
+  const parts = [];
+  parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="system-ui,'Microsoft YaHei',sans-serif">`);
+  parts.push(`<defs><pattern id="vcHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="#6b7a89" stroke-width="1.1"/></pattern></defs>`);
+  parts.push(`<rect width="${W}" height="${H}" fill="#ffffff"/>`);
+
+  const seg = (O, V, s) =>
+    `x1="${O.x + s.x1 * S}" y1="${O.y + (V - s.y1) * S}" x2="${O.x + s.x2 * S}" y2="${O.y + (V - s.y2) * S}"`;
+
+  // —— 剖视图：剖面线区域 + 保留半边图线 ——
+  parts.push(`<g>`);
+  for (const kk of sec.region) {
+    const p = kk.split(',');
+    const u = +p[0], v = +p[1];
+    parts.push(`<rect x="${P1.x + u * S}" y="${P1.y + (lv.V - v - 1) * S}" width="${S}" height="${S}" fill="url(#vcHatch)"/>`);
+  }
+  parts.push(`<g class="vc-vis">${lv.visible.map((s) => `<line ${seg(P1, lv.V, s)}/>`).join('')}</g>`);
+  if (lv.hidden.length) parts.push(`<g class="vc-hid">${lv.hidden.map((s) => `<line ${seg(P1, lv.V, s)}/>`).join('')}</g>`);
+  parts.push(`</g>`);
+
+  // —— 断面图：仅切面轮廓 + 剖面线 ——
+  parts.push(`<g>`);
+  for (const kk of sec.region) {
+    const p = kk.split(',');
+    const u = +p[0] - ru0, v = +p[1] - rv0;
+    parts.push(`<rect x="${P2.x + u * S}" y="${P2.y + (RV - v - 1) * S}" width="${S}" height="${S}" fill="url(#vcHatch)"/>`);
+  }
+  parts.push(`<g class="vc-vis">${sec.outline.map((s) => `<line ${seg({ x: P2.x - ru0 * S, y: P2.y + rv0 * S }, RV, s)}/>`).join('')}</g>`);
+  parts.push(`</g>`);
+
+  const fs = Math.max(11, Math.min(16, S * 0.9));
+  parts.push(
+    `<g fill="#3c4a58" font-size="${fs}" text-anchor="middle">` +
+    `<text x="${P1.x + lv.U * S / 2}" y="${P1.y + lv.V * S + S * 1.25}">剖视 ${lbl}-${lbl}（${SECTION_VIEW_WORDS[sec.viewId] || ''}）</text>` +
+    `<text x="${P2.x + RU * S / 2}" y="${P2.y + RV * S + S * 1.25}">断面 ${lbl}-${lbl}</text>` +
+    `</g>`
+  );
+  parts.push(`<rect x="5" y="5" width="${W - 10}" height="${H - 10}" fill="none" stroke="#cfd8e0"/>`);
+  parts.push(`<style>` +
+    `.vc-vis line{stroke:#16202a;stroke-width:${visW.toFixed(2)};stroke-linecap:square}` +
+    `.vc-hid line{stroke:#5c6b7a;stroke-width:${Math.max(1, S * 0.09).toFixed(2)};stroke-dasharray:${(S * 0.5).toFixed(1)} ${(S * 0.28).toFixed(1)}}` +
+    `</style>`);
+  parts.push(`</svg>`);
   return { svg: parts.join(''), width: W, height: H };
 }

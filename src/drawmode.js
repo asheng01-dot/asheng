@@ -6,8 +6,9 @@
 
 import { DN, reconstructHull, rayCells, boxesFromVoxels } from './core/reconstruct.js';
 import { boxesToVoxels } from './core/model.js';
-import { computeAllViews } from './core/projection.js';
+import { computeAllViews, computeViewLines } from './core/projection.js';
 import { composeSheet } from './core/svgview.js';
+import { pixelsToMask } from './core/vectorize.js';
 
 const S = 10;                 // 画布格像素
 const SIZE = DN * S;          // 画布边长
@@ -70,6 +71,32 @@ export function createDrawMode(hooks) {
 
     // 已涂区域
     for (const key of masks[v]) fillCell(key, 'rgba(47,110,190,0.30)');
+
+    // 未涂视图：用正式图线画出系统推导的视图（绿实线/绿虚线）
+    if (!masks[v].size && result && result.voxels.size) {
+      const lv = computeViewLines(result.voxels, v);
+      const pt = (u, vv) => (v === 'top' ? [u * S, vv * S] : [u * S, (DN - vv) * S]);
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#1d7a41';
+      ctx.beginPath();
+      for (const sg of lv.visible) {
+        const a = pt(sg.x1, sg.y1), b2 = pt(sg.x2, sg.y2);
+        ctx.moveTo(a[0], a[1]); ctx.lineTo(b2[0], b2[1]);
+      }
+      ctx.stroke();
+      if (lv.hidden.length) {
+        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = '#2f9e5f';
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        for (const sg of lv.hidden) {
+          const a = pt(sg.x1, sg.y1), b2 = pt(sg.x2, sg.y2);
+          ctx.moveTo(a[0], a[1]); ctx.lineTo(b2[0], b2[1]);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
 
     if (result) {
       // 矛盾格（涂了但实体到不了）
@@ -137,13 +164,13 @@ export function createDrawMode(hooks) {
     const paintedAny = masks.front.size || masks.top.size || masks.left.size;
     let hint;
     if (!paintedAny) {
-      hint = '① 点视图右上角 📷 上传题目图当<b>底图</b>（右键拖动=移动底图，滚轮=缩放）　② 用<b>[涂]</b>沿底图涂满各视图的可见区域　③ 左侧自动重建三维；<b>凹槽</b>用[挖]沿视线挖穿、再用[补]恢复不该挖的部分';
+      hint = '① 点视图右上角 📷 上传题目图当<b>底图</b>（右键拖动=移动，滚轮=缩放）　② 点 <b>🪄</b> 自动识别该视图外轮廓（或工具栏「🪄 自动识别三视图」一次跑全部），也可用<b>[涂]</b>手动涂　③ 孔/凹槽用[擦][挖][补]校对；左侧实时重建三维';
     } else if (result.stats.contradiction) {
       hint = '⚠ 三个视图的取值范围没有交集——检查一下是不是某个视图涂错了位置';
     } else if (overN) {
       hint = '<b>红色格 = 矛盾</b>：这里涂了色，但按其他视图实体到不了这里。修改涂色；若是[挖]过头，用[补]涂回来';
     } else if (underN) {
-      hint = '<b>绿色虚线格 = 系统自动推导的视图</b>（该视图还没涂）：这就是“给一个视图自动画出另外视图”。可以照着涂满，也可直接生成积木';
+      hint = '<b>绿色图线 = 系统由当前实体自动推导出的视图</b>（该视图还没涂）——这就是“给两个视图自动补第三视图”。点该视图标题栏的 <b>[✓采纳]</b> 可一键转为涂色，也可直接生成积木';
     } else {
       hint = '✓ 三视图与实体完全一致！可以点「→ 生成积木并进入搭建编辑器」导出 DXF / STL，或继续修改';
     }
@@ -316,6 +343,74 @@ export function createDrawMode(hooks) {
       masks[v].clear();
       reconstruct();
     });
+  });
+  document.querySelectorAll('[data-adopt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const v = btn.dataset.adopt;
+      const derived = result && result.under[v];
+      if (!derived || derived.size === 0) return;
+      pushHistory();
+      masks[v] = new Set(derived);
+      reconstruct();
+    });
+  });
+
+  // ---------- 阶段3：底图自动识别 ----------
+  const RES = 400; // 识别分辨率（画布 200px 的 2 倍，利于闭缝）
+  const off = document.createElement('canvas');
+  off.width = RES; off.height = RES;
+  const offCtx = off.getContext('2d', { willReadFrequently: true });
+
+  /** 把某视图的底图按当前对齐变换渲染 → 矢量化 → 填入蒙版 */
+  function recognize(v) {
+    const ul = underlays[v];
+    if (!ul || !ul.img.complete || !ul.img.naturalWidth) return false;
+    const kk = RES / SIZE;
+    offCtx.fillStyle = '#ffffff';
+    offCtx.fillRect(0, 0, RES, RES);
+    offCtx.drawImage(ul.img,
+      ul.ox * kk, ul.oy * kk,
+      ul.img.naturalWidth * ul.base * ul.zoom * kk,
+      ul.img.naturalHeight * ul.base * ul.zoom * kk);
+    const imgData = offCtx.getImageData(0, 0, RES, RES);
+    const raw = pixelsToMask(imgData, { dn: DN });
+    if (raw.size === 0) return false;
+    const mapped = new Set();
+    for (const s of raw) {
+      const p = s.split(',');
+      const [u, vv] = toMask(v, +p[0], +p[1]);
+      mapped.add(`${u},${vv}`);
+    }
+    masks[v] = mapped;
+    return true;
+  }
+
+  document.querySelectorAll('[data-recog]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const v = btn.dataset.recog;
+      if (!underlays[v]) {
+        $('draw-hint').innerHTML = `先给<b>${VIEW_NAMES[v]}</b>上传底图（📷），对齐后再点 🪄 识别`;
+        return;
+      }
+      pushHistory();
+      const ok = recognize(v);
+      reconstruct();
+      if (!ok) $('draw-hint').innerHTML = '没识别到轮廓：检查底图是否对齐到画布、线条是否清晰';
+    });
+  });
+  $('draw-recog-all').addEventListener('click', () => {
+    const targets = VIEWS.filter((v) => underlays[v]);
+    if (!targets.length) {
+      $('draw-hint').innerHTML = '先给视图上传底图（📷），对齐后再点 🪄';
+      return;
+    }
+    pushHistory();
+    let n = 0;
+    for (const v of targets) if (recognize(v)) n++;
+    reconstruct();
+    $('draw-hint').innerHTML = n
+      ? `🪄 已识别 ${n} 个视图的外轮廓。<b>请校对</b>：孔/凹槽用[擦][挖][补]修正；识别只保证外轮廓，内部闭合轮廓会被当作材料填入`
+      : '没识别到轮廓：检查底图对齐与清晰度';
   });
   $('ul-set').addEventListener('click', () => uploadTo(selected));
   $('ul-del').addEventListener('click', () => {

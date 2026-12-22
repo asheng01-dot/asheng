@@ -81,6 +81,21 @@ body[data-mode="draw"] #panel { width: 545px; }
 #sheet { background: #fff; border: 1px solid #dde5ec; border-radius: 8px; padding: 6px; }
 #sheet svg { display: block; width: 100%; height: auto; }
 
+/* ---------- 剖切控件 ---------- */
+#section-ctl {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 6px 8px; margin-bottom: 8px;
+  background: #fdf1ec; border: 1px solid #ecc9b8; border-radius: 8px;
+  font-size: 12px; color: #7a4a2c;
+}
+#section-ctl label { display: flex; align-items: center; gap: 4px; }
+#section-ctl input[type="range"] { width: 110px; }
+#section-ctl select, #section-ctl button {
+  background: #fff; border-color: #d8a98f; color: #7a4a2c;
+}
+#section-box { margin-top: 8px; }
+#section-box svg { display: block; width: 100%; height: auto; background: #fff; border: 1px solid #dde5ec; border-radius: 8px; }
+
 #boxlist { list-style: none; margin: 0; padding: 0; font-size: 12px; }
 #boxlist li {
   display: flex; justify-content: space-between; align-items: center; gap: 6px;

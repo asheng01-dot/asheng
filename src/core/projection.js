@@ -26,6 +26,10 @@ export const VIEW_DEFS = {
   front: { u: 'i', v: 'j', w: 'k', wSign: -1, vSign: 1, label: '主视图' },
   top:   { u: 'i', v: 'k', w: 'j', wSign: -1, vSign: -1, label: '俯视图' },
   left:  { u: 'k', v: 'j', w: 'i', wSign: 1,  vSign: 1, label: '左视图' },
+  // 扩展视图（剖视/断面用）：
+  right:  { u: 'k', uSign: -1, v: 'j', w: 'i', wSign: -1, vSign: 1, label: '右视方向' },
+  bottom: { u: 'i', v: 'k', w: 'j', wSign: 1, vSign: 1, label: '仰视方向' },
+  back:   { u: 'i', uSign: -1, v: 'j', w: 'k', wSign: 1, vSign: 1, label: '后视方向' },
 };
 
 export const VIEW_IDS = ['front', 'top', 'left'];
@@ -108,7 +112,8 @@ export function computeViewLines(voxels, viewId) {
     const av = def.u === 'i' ? i : def.u === 'j' ? j : k;
     const bv = def.v === 'i' ? i : def.v === 'j' ? j : k;
     const cv = def.w === 'i' ? i : def.w === 'j' ? j : k;
-    const uu = av - uBase;
+    const uu0 = av - uBase;
+    const uu = def.uSign === -1 ? U - 1 - uu0 : uu0;
     const vRaw = bv - vBase;
     const vv = def.vSign === -1 ? V - 1 - vRaw : vRaw;
     const idx = vv * U + uu;
@@ -236,4 +241,47 @@ export function computeAllViews(voxels) {
   const views = {};
   for (const id of VIEW_IDS) views[id] = computeViewLines(voxels, id);
   return views;
+}
+
+/**
+ * 体素格 → 某视图的格子坐标 (u,v)（与 computeViewLines 内部映射一致）。
+ * @param {string} viewId
+ * @param {object} bounds voxelBounds 结果（须与所投影集合一致）
+ */
+export function viewCellOf(viewId, bounds, i, j, k) {
+  const def = VIEW_DEFS[viewId];
+  const U = axisSize(bounds, def.u);
+  const V = axisSize(bounds, def.v);
+  const av = def.u === 'i' ? i : def.u === 'j' ? j : k;
+  const bv = def.v === 'i' ? i : def.v === 'j' ? j : k;
+  const ur = av - axisBase(bounds, def.u);
+  const vr = bv - axisBase(bounds, def.v);
+  return [
+    def.uSign === -1 ? U - 1 - ur : ur,
+    def.vSign === -1 ? V - 1 - vr : vr,
+  ];
+}
+
+/**
+ * 2D 格子区域（Set<"u,v">）→ 合并后的轮廓线段（断面图轮廓用）。
+ * @returns {Array<{x1,y1,x2,y2}>}
+ */
+export function cellsOutline(cells) {
+  const visH = makeSegMap(), visV = makeSegMap();
+  const has = (u, v) => cells.has(`${u},${v}`);
+  for (const kk of cells) {
+    const p = kk.split(',');
+    const u = +p[0], v = +p[1];
+    if (!has(u + 1, v)) addInterval(visV, 'v', u + 1, v, v + 1);
+    if (!has(u - 1, v)) addInterval(visV, 'v', u, v, v + 1);
+    if (!has(u, v + 1)) addInterval(visH, 'h', v + 1, u, u + 1);
+    if (!has(u, v - 1)) addInterval(visH, 'h', v, u, u + 1);
+  }
+  const out = [];
+  for (const [map, orient] of [[visV, 'v'], [visH, 'h']]) {
+    for (const [kk, list] of map) {
+      for (const [a, b] of mergeIntervals(list)) pushSeg(out, kk, a, b);
+    }
+  }
+  return out;
 }

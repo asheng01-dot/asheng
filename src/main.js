@@ -3,10 +3,11 @@
 // ============================================================
 
 import {
-  GRID, MAX_CELLS, boxesToVoxels, boxContainsVoxel, boxLabel, normalizeBox,
+  GRID, MAX_CELLS, boxesToVoxels, boxContainsVoxel, boxLabel, normalizeBox, voxelBounds,
 } from './core/model.js';
 import { computeAllViews } from './core/projection.js';
-import { composeSheet } from './core/svgview.js';
+import { composeSheet, composeSectionSheet } from './core/svgview.js';
+import { computeSection } from './core/section.js';
 import { viewsToDxf } from './core/dxf.js';
 import { voxelsToStl } from './core/stl.js';
 import { createScene } from './scene.js';
@@ -67,9 +68,11 @@ const state = {
   showHidden: true,
   showGuides: true,
   brush: { fw: 2, fh: 2, fd: 2 }, // 格数（0.5 单位）
+  section: { on: false, axis: 'x', c: 3, dir: 1 },
 };
 let currentVoxels = new Set();
 let currentViews = null;
+let lastLayout = null;
 
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
@@ -116,17 +119,58 @@ function clampBox(b) {
 }
 
 // ---------- 核心刷新 ----------
+const AXN = { x: '长度', y: '高度', z: '深度' };
+
+function cutSpecForSheet(s, b) {
+  const arrow = s.axis === 'x' ? (s.dir === 1 ? [1, 0] : [-1, 0])
+    : s.axis === 'y' ? (s.dir === 1 ? [0, -1] : [0, 1])
+    : (s.dir === 1 ? [0, 1] : [0, -1]);
+  if (s.axis === 'x') return { viewId: 'front', orient: 'v', pos: s.c - b.i0, arrow, label: 'A' };
+  if (s.axis === 'y') return { viewId: 'front', orient: 'h', pos: s.c - b.j0, arrow, label: 'A' };
+  return { viewId: 'top', orient: 'h', pos: s.c - b.k0, arrow, label: 'A' };
+}
+
 function recompute() {
   currentVoxels = boxesToVoxels(state.boxes);
   scene.setVoxels(currentVoxels);
   currentViews = computeAllViews(currentVoxels);
-  const { svg } = composeSheet(currentViews, {
+
+  // 剖切
+  const s = state.section;
+  let sec = null;
+  const b = voxelBounds(currentVoxels);
+  if (s.on && b) {
+    const base = s.axis === 'x' ? b.i0 : s.axis === 'y' ? b.j0 : b.k0;
+    const size = s.axis === 'x' ? b.i1 - b.i0 : s.axis === 'y' ? b.j1 - b.j0 : b.k1 - b.k0;
+    s.c = Math.min(Math.max(s.c, base), base + size);
+    const slider = $('sec-pos');
+    slider.min = String(base); slider.max = String(base + size); slider.value = String(s.c);
+    sec = computeSection(currentVoxels, s);
+  }
+  const sheetRes = composeSheet(currentViews, {
     cell: 14,
     showHidden: state.showHidden,
     showGuides: state.showGuides,
+    cut: s.on && b ? cutSpecForSheet(s, b) : null,
     sub: `1 格 = 0.5 单位 = 5 mm · ${state.boxes.length} 块积木`,
   });
-  sheetEl.innerHTML = svg;
+  lastLayout = sheetRes.layout;
+  sheetEl.innerHTML = sheetRes.svg;
+
+  if (sec) {
+    scene.setVoxels(sec.kept);
+    scene.setGhostVoxels(currentVoxels);
+    scene.setCutFace(sec.regionVoxels, s.axis, s.c, s.dir === 1);
+    $('section-box').innerHTML = composeSectionSheet(sec, { cell: 12 }).svg;
+    $('sec-info').textContent =
+      `⊥${AXN[s.axis]} @ ${(s.c / GRID).toFixed(1)} · 切面 ${sec.region.size} 格 · 保留 ${sec.kept.size} 体素`;
+  } else {
+    scene.setGhostVoxels(null);
+    scene.setCutFace(null);
+    $('section-box').innerHTML = '';
+    $('sec-info').textContent = '';
+  }
+
   renderBoxList();
   statsEl.textContent = `（${state.boxes.length} 块 / ${currentVoxels.size} 体素）`;
 }
@@ -256,6 +300,38 @@ exSel.addEventListener('change', () => {
 // 视图开关
 $('tg-hidden').addEventListener('change', (e) => { state.showHidden = e.target.checked; recompute(); });
 $('tg-guides').addEventListener('change', (e) => { state.showGuides = e.target.checked; recompute(); });
+
+// ---------- 剖切控件 ----------
+$('sec-on').addEventListener('change', (e) => { state.section.on = e.target.checked; recompute(); });
+$('sec-axis').addEventListener('change', (e) => { state.section.axis = e.target.value; recompute(); });
+$('sec-pos').addEventListener('input', (e) => { state.section.c = +e.target.value; recompute(); });
+$('sec-dir').addEventListener('click', () => { state.section.dir *= -1; recompute(); });
+
+// 在图纸上点击放置剖切线（主视图：⊥长度/⊥高度；俯视图：⊥深度）
+sheetEl.addEventListener('click', (e) => {
+  const s = state.section;
+  if (!s.on || !lastLayout) return;
+  const svg = sheetEl.querySelector('svg');
+  const b = voxelBounds(currentVoxels);
+  if (!svg || !b) return;
+  const r = svg.getBoundingClientRect();
+  const L = lastLayout;
+  const sc = r.width / L.W;
+  const px = (e.clientX - r.left) / sc;
+  const py = (e.clientY - r.top) / sc;
+  if (s.axis === 'z') {
+    if (px >= L.T.x - 4 && px <= L.T.x + L.Tw + 4 && py >= L.T.y - 4 && py <= L.T.y + L.Th + 4) {
+      s.c = b.k0 + Math.round((py - L.T.y) / L.S);
+      recompute();
+    }
+    return;
+  }
+  if (px >= L.F.x - 4 && px <= L.F.x + L.Fw + 4 && py >= L.F.y - 4 && py <= L.F.y + L.Fh + 4) {
+    if (s.axis === 'x') s.c = b.i0 + Math.round((px - L.F.x) / L.S);
+    else s.c = b.j0 + Math.round((L.F.y + L.Fh - py) / L.S);
+    recompute();
+  }
+});
 
 // 视角按钮
 for (const btn of document.querySelectorAll('[data-cam]')) {

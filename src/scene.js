@@ -97,6 +97,57 @@ export function createScene(container, callbacks) {
     scene.add(edgeLines);
   }
 
+  // —— 幽灵整体（剖切时显示被移去半边的原位）——
+  const ghostSolidMat = new THREE.MeshBasicMaterial({
+    color: 0x9db9d6, transparent: true, opacity: 0.13, depthWrite: false,
+  });
+  let ghostMesh = null;
+  function setGhostVoxels(voxels) {
+    if (ghostMesh) { scene.remove(ghostMesh); ghostMesh.geometry.dispose(); ghostMesh = null; }
+    if (!voxels || voxels.size === 0) return;
+    ghostMesh = new THREE.Mesh(buildGeometry(voxels), ghostSolidMat);
+    ghostMesh.renderOrder = -1;
+    scene.add(ghostMesh);
+  }
+
+  // —— 剖切面着色（橙色四边形片）——
+  const cutMat = new THREE.MeshBasicMaterial({
+    color: 0xe8722a, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false,
+  });
+  let cutMesh = null;
+  /**
+   * @param {Array<string>|null} sliceVoxels 切面上的体素 key
+   * @param {'x'|'y'|'z'} axis
+   * @param {number} c 格边界
+   * @param {boolean} keepGe 保留半边是否为 >= c（决定偏移方向）
+   */
+  function setCutFace(sliceVoxels, axis, c, keepGe) {
+    if (cutMesh) { scene.remove(cutMesh); cutMesh.geometry.dispose(); cutMesh = null; }
+    if (!sliceVoxels || sliceVoxels.length === 0) return;
+    const eps = 0.012;
+    const plane = (c - (keepGe ? eps * GRID : -eps * GRID)) / GRID;
+    const pos = [];
+    for (const sKey of sliceVoxels) {
+      const p = sKey.split(',');
+      const i = +p[0], j = +p[1], k = +p[2];
+      const a0 = i / GRID, a1 = (i + 1) / GRID;
+      const b0 = j / GRID, b1 = (j + 1) / GRID;
+      const c0 = k / GRID, c1 = (k + 1) / GRID;
+      let q;
+      if (axis === 'x') q = [[plane, b0, c0], [plane, b0, c1], [plane, b1, c1], [plane, b1, c0]];
+      else if (axis === 'y') q = [[a0, plane, c0], [a1, plane, c0], [a1, plane, c1], [a0, plane, c1]];
+      else q = [[a0, b0, plane], [a0, b1, plane], [a1, b1, plane], [a1, b0, plane]];
+      for (const tri of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+        for (const v of tri) pos.push(v[0], v[1], v[2]);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    g.computeVertexNormals();
+    cutMesh = new THREE.Mesh(g, cutMat);
+    cutMesh.renderOrder = 5;
+    scene.add(cutMesh);
+  }
+
   // —— 预览幽灵 & 删除高亮 ——
   const ghost = new THREE.Mesh(
     new THREE.BoxGeometry(1, 1, 1),
@@ -326,6 +377,8 @@ export function createScene(container, callbacks) {
 
   return {
     setVoxels,
+    setGhostVoxels,
+    setCutFace,
     setMode(m) { mode = m; applyMode(); },
     setBrush(b) { brush = { ...brush, ...b }; },
     snapCam,

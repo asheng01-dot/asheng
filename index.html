@@ -65,8 +65,20 @@
   <aside id="panel">
     <!-- ======== 搭积木模式面板 ======== -->
     <div id="sheet-section">
-      <h2>三视图 <small>第一角投影（GB）· 自动生成</small></h2>
+      <h2>三视图 <small>第一角投影（GB）· 自动生成 · 开启剖切后可点图放置剖切线</small></h2>
+      <div id="section-ctl">
+        <label class="sec-on"><input type="checkbox" id="sec-on">剖切</label>
+        <select id="sec-axis" title="剖切面方向">
+          <option value="x">⊥长度（主视图竖剖切线）</option>
+          <option value="y">⊥高度（主视图横剖切线）</option>
+          <option value="z">⊥深度（俯视图剖切线）</option>
+        </select>
+        <label class="sec-pos-l">位置<input type="range" id="sec-pos" min="0" max="32" step="1" value="3"></label>
+        <button id="sec-dir" title="翻转投射箭头方向">⇄ 方向</button>
+        <span id="sec-info" class="stats"></span>
+      </div>
       <div id="sheet"></div>
+      <div id="section-box"></div>
       <h2>积木清单 <span id="stats" class="stats"></span></h2>
       <ul id="boxlist"></ul>
       <div id="legend">
@@ -92,6 +104,7 @@
         </select>
         <button id="draw-undo" title="Ctrl+Z">撤销</button>
         <button id="draw-clear">清空</button>
+        <button id="draw-recog-all" title="对所有已上传底图的视图跑自动识别">🪄 自动识别三视图</button>
       </div>
 
       <div class="draw-ulbar">
@@ -105,6 +118,8 @@
       <div class="draw-grid">
         <div class="dcell" data-view="front">
           <div class="dhead">主视图 <span class="dsub">长×高</span>
+            <button data-adopt="front" title="把系统推导结果采纳为本视图涂色">✓采纳</button>
+            <button data-recog="front" title="按底图自动识别本视图轮廓">🪄</button>
             <button data-ulfor="front" title="给主视图上传底图">📷</button>
             <button data-clearv="front" title="清空主视图涂色">✕</button>
           </div>
@@ -112,6 +127,8 @@
         </div>
         <div class="dcell" data-view="left">
           <div class="dhead">左视图 <span class="dsub">右方=物体前面</span>
+            <button data-adopt="left" title="把系统推导结果采纳为本视图涂色">✓采纳</button>
+            <button data-recog="left" title="按底图自动识别本视图轮廓">🪄</button>
             <button data-ulfor="left" title="给左视图上传底图">📷</button>
             <button data-clearv="left" title="清空左视图涂色">✕</button>
           </div>
@@ -119,6 +136,8 @@
         </div>
         <div class="dcell" data-view="top">
           <div class="dhead">俯视图 <span class="dsub">下方=物体前面</span>
+            <button data-adopt="top" title="把系统推导结果采纳为本视图涂色">✓采纳</button>
+            <button data-recog="top" title="按底图自动识别本视图轮廓">🪄</button>
             <button data-ulfor="top" title="给俯视图上传底图">📷</button>
             <button data-clearv="top" title="清空俯视图涂色">✕</button>
           </div>
