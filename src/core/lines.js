@@ -14,7 +14,8 @@ export const LINE_DEFAULTS = {
   gapMax: 0.9,      // 虚线间隔上限（格）
   dashCountMin: 2,  // 判定虚线所需短划数（首划常被相邻实线像素吞并，故取 2）
   minSeg: 0.9,      // 有效线段最小长度（格）：滤掉剖切符号/数字/尺寸界线等短划
-  curveThresh: 0.12, // 未被横/竖笔画覆盖的线像素占比超过此值 → 判定含曲线（圆弧）
+  curveThresh: 0.12, // 未被横/竖笔画覆盖的线像素占比超过此值 → 曲线证据1
+  shortThresh: 0.22, // 短弦笔画像素占比超过此值 → 曲线证据2（圆弧分解产物）
 };
 
 function dilate1(src, W, H) {
@@ -162,7 +163,12 @@ export function extractView(px, opts = {}) {
   let covPx = 0;
   for (let i = 0; i < N; i++) if (line[i] && covered[i]) covPx++;
   const curveRatio = linePx ? 1 - covPx / linePx : 0;
-  const hasCurves = curveRatio > o.curveThresh;
+  // 圆弧会被分解成许多短“弦”笔画（0.3~0.7 格）；直角阶梯边 ≥1 格不算
+  let shortPx = 0;
+  for (const st of [...hStrokes, ...vStrokes]) {
+    if (st.e - st.s < 0.8 * cs && !st.dashed) shortPx += (st.c1 - st.c0 + 1) * (st.e - st.s);
+  }
+  const shortRatio = linePx ? shortPx / linePx : 0;
 
   const segs = (strokes, orient) => strokes.map((st) => {
     const coord = Math.round(((st.c0 + st.c1 + 1) / 2) / cs);
@@ -324,7 +330,10 @@ export function extractView(px, opts = {}) {
     circles.push({ cx: (x0 + x1 + 1) / 2 / cs, cy: (y0 + y1 + 1) / 2 / cs, r: (w + h) / 4 / cs });
   }
 
-  return { solid, dashed, sil, regions: regionCells.filter((r) => r.size >= 1), curveRatio, hasCurves, circles };
+  // 曲线判定 = 三证据合一：未覆盖像素占比 / 短弦笔画占比 / 圆检测命中
+  const hasCurves = curveRatio > o.curveThresh || shortRatio > (o.shortThresh ?? 0.22) || circles.length > 0;
+
+  return { solid, dashed, sil, regions: regionCells.filter((r) => r.size >= 1), curveRatio, shortRatio, hasCurves, circles };
 }
 
 /** 线段集合 → 单元边集合（"h|y|x" / "v|x|y"）；兼容 {orient,coord,a,b} 与 {x1,y1,x2,y2} 两种格式 */

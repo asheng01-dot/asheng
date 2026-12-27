@@ -424,8 +424,9 @@ export function createDrawMode(hooks) {
     const curved = VIEWS.filter((v) => extracted[v] && extracted[v].hasCurves);
     if (curved.length) {
       $('draw-hint').innerHTML =
-        `⚠ 检测到<b>曲面（圆弧/圆柱）</b>：${curved.map((v) => VIEW_NAMES[v]).join('、')}。当前核心是<b>平面体素表示</b>，` +
-        `曲面视图只参与剪影约束、不做线匹配，三维为阶梯近似<b>仅供参考</b>。精确曲面支持（圆柱基元+圆弧投影）在路线图中——这类题建议先用「搭积木」页签理解形体关系`;
+        `⚠ 检测到<b>曲面（圆弧/圆柱）</b>：${curved.map((v) => VIEW_NAMES[v]).join('、')}。曲面视图只参与剪影约束，阶梯三维<b>仅供参考</b>。` +
+        `正确姿势：点含圆视图标题栏的 <b>⭘</b> 把检测到的圆转成圆柱基元（圆心未涂色自动判为孔），` +
+        `再切「搭积木」补平面部分（底座/立板）——三视图即画<b>真圆弧</b>；相贯线暂不支持`;
     } else {
       $('draw-hint').innerHTML = bad.length
         ? `🪄 已自动解释，但 <b>${bad.map(([v]) => VIEW_NAMES[v]).join('、')}</b> 仍有线对不上（Δ=差异线数）：对照青色提取线与深色模型线，用 涂/擦/挖/补 微调`
