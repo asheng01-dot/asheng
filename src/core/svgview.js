@@ -6,6 +6,8 @@
 //   右下角 45° 辅助斜线（宽相等）
 // ============================================================
 
+import { segInFootprints } from './cylview.js';
+
 export const SHEET_DEFAULTS = {
   cell: 14,          // 每格像素
   gapCells: 3,       // 视图间距（格数）
@@ -92,13 +94,30 @@ export function composeSheet(views, opts = {}) {
     parts.push(`<g class="vc-guide">${gl.join('')}</g>`);
   }
 
-  // —— 三个视图的图线 ——
-  for (const [view, O] of [[front, F], [top, T], [left, Lp]]) {
+  // —— 三个视图的图线（含圆柱解析元素；圆柱足迹内的体素阶梯线被抑制）——
+  for (const [vid, view, O] of [['front', front, F], ['top', top, T], ['left', left, Lp]]) {
+    const ce = o.cylEls && o.cylEls[vid];
+    const fp = ce ? ce.footprints : [];
+    const vis = fp.length ? view.visible.filter((s) => !segInFootprints(fp, s)) : view.visible;
+    const hid = fp.length ? view.hidden.filter((s) => !segInFootprints(fp, s)) : view.hidden;
     const seg = (s) =>
       `x1="${tx(O, s.x1)}" y1="${ty(O, view.V, s.y1)}" x2="${tx(O, s.x2)}" y2="${ty(O, view.V, s.y2)}"`;
-    parts.push(`<g class="vc-vis">${view.visible.map((s) => `<line ${seg(s)}/>`).join('')}</g>`);
-    if (o.showHidden && view.hidden.length) {
-      parts.push(`<g class="vc-hid">${view.hidden.map((s) => `<line ${seg(s)}/>`).join('')}</g>`);
+    const visExtra = [];
+    const hidExtra = [];
+    if (ce) {
+      for (const el of ce.elements) {
+        if (el.kind === 'circle') {
+          const c = `<circle cx="${tx(O, el.u)}" cy="${ty(O, view.V, el.v)}" r="${(el.r * S).toFixed(2)}"/>`;
+          (el.visible ? visExtra : hidExtra).push(c);
+        } else {
+          const l = `<line ${seg(el)}/>`;
+          (el.visible ? visExtra : hidExtra).push(l);
+        }
+      }
+    }
+    parts.push(`<g class="vc-vis">${vis.map((s) => `<line ${seg(s)}/>`).join('')}${visExtra.join('')}</g>`);
+    if (o.showHidden && (hid.length || hidExtra.length)) {
+      parts.push(`<g class="vc-hid">${hid.map((s) => `<line ${seg(s)}/>`).join('')}${hidExtra.join('')}</g>`);
     }
   }
 
@@ -156,8 +175,8 @@ export function composeSheet(views, opts = {}) {
 
   // 线型样式
   parts.push(`<style>` +
-    `.vc-vis line{stroke:#16202a;stroke-width:${visW.toFixed(2)};stroke-linecap:square}` +
-    `.vc-hid line{stroke:#5c6b7a;stroke-width:${hidW.toFixed(2)};stroke-dasharray:${dash}}` +
+    `.vc-vis line,.vc-vis circle{stroke:#16202a;stroke-width:${visW.toFixed(2)};stroke-linecap:square;fill:none}` +
+    `.vc-hid line,.vc-hid circle{stroke:#5c6b7a;stroke-width:${hidW.toFixed(2)};stroke-dasharray:${dash};fill:none}` +
     `.vc-guide line{stroke:#9db4c6;stroke-width:0.7;stroke-dasharray:4 3}` +
     `.vc-guide line.vc-mitre{stroke:#8aa2b6;stroke-width:0.9;stroke-dasharray:6 3}` +
     `.vc-cut line{stroke:#d0342c;stroke-width:1.7;stroke-dasharray:${(S * 0.8).toFixed(1)} ${(S * 0.22).toFixed(1)} ${(S * 0.18).toFixed(1)} ${(S * 0.22).toFixed(1)}}` +

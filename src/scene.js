@@ -229,6 +229,7 @@ export function createScene(container, callbacks) {
 
   // —— 交互状态 ——
   let mode = 'build';
+  let cylMode = false;
   let brush = { fw: 2, fh: 2, fd: 2 }; // 格数
   let drag = null;
 
@@ -295,7 +296,7 @@ export function createScene(container, callbacks) {
     if (drag) { updateDragPreview(e); return; }
     if (mode === 'orbit') return;
     const h = pick(e);
-    if (!h) { ghost.visible = false; delBox.visible = false; return; }
+    if (!h || cylMode) { ghost.visible = false; delBox.visible = false; return; }
     if (mode === 'build') showGhostCellBox(stampBox(h.i, h.j, h.k));
     else if (mode === 'del') showDelHighlight(callbacks.queryBoxAt ? callbacks.queryBoxAt(h.i, h.j, h.k) : null);
   });
@@ -306,6 +307,10 @@ export function createScene(container, callbacks) {
     drag = null;
     ghost.visible = false;
     applyMode();
+    if (cylMode) {
+      callbacks.onPlaceCyl({ i: d.i, j: d.j, k: d.k });
+      return;
+    }
     let cellBox = null;
     if (d.jBase != null && d.moved && d.preview) {
       cellBox = d.preview; // 橡皮筋拖出的板
@@ -380,6 +385,7 @@ export function createScene(container, callbacks) {
     setGhostVoxels,
     setCutFace,
     setMode(m) { mode = m; applyMode(); },
+    setCylMode(on) { cylMode = !!on; ghost.visible = false; },
     setBrush(b) { brush = { ...brush, ...b }; },
     snapCam,
     domElement: dom,

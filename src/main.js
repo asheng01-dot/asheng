@@ -3,9 +3,10 @@
 // ============================================================
 
 import {
-  GRID, MAX_CELLS, boxesToVoxels, boxContainsVoxel, boxLabel, normalizeBox, voxelBounds,
+  GRID, MAX_CELLS, boxesToVoxels, boxContainsVoxel, boxLabel, normalizeBox, voxelBounds, evalSolid,
 } from './core/model.js';
 import { computeAllViews } from './core/projection.js';
+import { computeCylElements } from './core/cylview.js';
 import { composeSheet, composeSectionSheet } from './core/svgview.js';
 import { computeSection } from './core/section.js';
 import { viewsToDxf } from './core/dxf.js';
@@ -57,18 +58,32 @@ const EXAMPLES = [
       { x: 0, y: 1.5, z: 0, w: 1, h: 0.5, d: 3 },
     ],
   },
+  {
+    id: 'bearing', name: '轴承座（圆柱+圆孔）',
+    boxes: [
+      { x: 0, y: 0, z: 0, w: 4, h: 0.5, d: 3 },
+      { x: 0.5, y: 0.5, z: 0.5, w: 3, h: 2, d: 2 },
+    ],
+    cyls: [
+      { axis: 'x', a0: 1, a1: 7, c1: 5, c2: 3, r: 2, op: 'add' },
+      { axis: 'x', a0: 0, a1: 8, c1: 5, c2: 3, r: 1, op: 'sub' },
+    ],
+  },
   { id: 'empty', name: '空白（自己搭）', boxes: [] },
 ];
 
 // ---------- 状态 ----------
 const state = {
   boxes: [],
+  cyls: [],
   history: [],
   mode: 'build',
   showHidden: true,
   showGuides: true,
   brush: { fw: 2, fh: 2, fd: 2 }, // 格数（0.5 单位）
   section: { on: false, axis: 'x', c: 3, dir: 1 },
+  cylMode: false,
+  cylBrush: { axis: 'z', r: 2, len: 4, op: 'add' },
 };
 let currentVoxels = new Set();
 let currentViews = null;
@@ -105,6 +120,19 @@ const scene = createScene($('viewport'), {
       if (boxContainsVoxel(state.boxes[idx], i, j, k)) return state.boxes[idx];
     }
     return null;
+  },
+  onPlaceCyl(cell) {
+    const b = state.cylBrush;
+    const ai = b.axis === 'x' ? cell.i : b.axis === 'y' ? cell.j : cell.k;
+    const others = b.axis === 'x' ? [cell.j, cell.k] : b.axis === 'y' ? [cell.i, cell.k] : [cell.i, cell.j];
+    pushHistory();
+    state.cyls.push({
+      axis: b.axis,
+      a0: ai, a1: Math.min(MAX_CELLS, ai + b.len),
+      c1: others[0] + 0.5, c2: others[1] + 0.5,
+      r: b.r, op: b.op,
+    });
+    recompute();
   },
 });
 
@@ -160,9 +188,14 @@ function applySection(voxels) {
 }
 
 function recompute() {
-  currentVoxels = boxesToVoxels(state.boxes);
+  currentVoxels = evalSolid(state.boxes, state.cyls);
   scene.setVoxels(currentVoxels);
   currentViews = computeAllViews(currentVoxels);
+  const cylEls = state.cyls.length ? {
+    front: computeCylElements(state.cyls, currentVoxels, 'front'),
+    top: computeCylElements(state.cyls, currentVoxels, 'top'),
+    left: computeCylElements(state.cyls, currentVoxels, 'left'),
+  } : null;
 
   const cutMark = applySection(currentVoxels);
   const sheetRes = composeSheet(currentViews, {
@@ -170,7 +203,8 @@ function recompute() {
     showHidden: state.showHidden,
     showGuides: state.showGuides,
     cut: cutMark,
-    sub: `1 格 = 0.5 单位 = 5 mm · ${state.boxes.length} 块积木`,
+    cylEls,
+    sub: `1 格 = 0.5 单位 = 5 mm · ${state.boxes.length} 块积木 ${state.cyls.length ? '+ ' + state.cyls.length + ' 圆柱' : ''}`,
   });
   lastLayout = sheetRes.layout;
   sheetEl.innerHTML = sheetRes.svg;
@@ -196,16 +230,34 @@ function renderBoxList() {
     li.append(span, btn);
     boxlistEl.appendChild(li);
   });
+  const AXNAME = { x: '长度轴', y: '高度轴', z: '深度轴' };
+  state.cyls.forEach((c, idx) => {
+    const li = document.createElement('li');
+    const span = document.createElement('span');
+    span.textContent = `⭘${idx + 1} ${c.op === 'sub' ? '圆孔' : '圆柱'} 沿${AXNAME[c.axis]} r=${c.r / GRID} 长${(c.a1 - c.a0) / GRID}`;
+    const btn = document.createElement('button');
+    btn.textContent = '✕';
+    btn.title = '删除该圆柱基元';
+    btn.addEventListener('click', () => {
+      pushHistory();
+      state.cyls.splice(idx, 1);
+      recompute();
+    });
+    li.append(span, btn);
+    boxlistEl.appendChild(li);
+  });
 }
 
 // ---------- 历史 ----------
 function pushHistory() {
-  state.history.push(JSON.stringify(state.boxes));
+  state.history.push(JSON.stringify({ b: state.boxes, c: state.cyls }));
   if (state.history.length > 120) state.history.shift();
 }
 function undo() {
   if (!state.history.length) return;
-  state.boxes = JSON.parse(state.history.pop());
+  const p = JSON.parse(state.history.pop());
+  if (Array.isArray(p)) state.boxes = p;
+  else { state.boxes = p.b || []; state.cyls = p.c || []; }
   recompute();
 }
 
@@ -297,6 +349,7 @@ exSel.addEventListener('change', () => {
   if (!ex) return;
   pushHistory();
   state.boxes = ex.boxes.map((b) => ({ ...b }));
+  state.cyls = (ex.cyls || []).map((c) => ({ ...c }));
   recompute();
   scene.snapCam('iso');
 });
@@ -304,6 +357,35 @@ exSel.addEventListener('change', () => {
 // 视图开关
 $('tg-hidden').addEventListener('change', (e) => { state.showHidden = e.target.checked; recompute(); });
 $('tg-guides').addEventListener('change', (e) => { state.showGuides = e.target.checked; recompute(); });
+
+// ---------- 圆柱基元工具 ----------
+function setCylMode(on) {
+  state.cylMode = on;
+  scene.setCylMode(on);
+  $('cyl-toggle').classList.toggle('active', on);
+  if (on) hintEl.innerHTML = '圆柱笔刷：<b>单击</b>网格/表面放置圆柱或圆孔（轴/半径/长在工具栏选）；再点一次「圆柱笔刷」退出';
+  else hintEl.innerHTML = HINTS[state.mode];
+}
+$('cyl-toggle').addEventListener('click', () => setCylMode(!state.cylMode));
+$('cyl-axis').addEventListener('change', (e) => { state.cylBrush.axis = e.target.value; });
+$('cyl-r').addEventListener('change', (e) => { state.cylBrush.r = Math.round(+e.target.value * GRID); });
+$('cyl-len').addEventListener('change', (e) => { state.cylBrush.len = Math.round(+e.target.value * GRID); });
+$('cyl-op').addEventListener('click', () => {
+  state.cylBrush.op = state.cylBrush.op === 'add' ? 'sub' : 'add';
+  const b = $('cyl-op');
+  b.textContent = state.cylBrush.op === 'add' ? '加料' : '打孔';
+  b.classList.toggle('active', state.cylBrush.op === 'sub');
+});
+for (const [sel, def, units] of [['cyl-r', 1, [0.5, 1, 1.5, 2, 2.5, 3]], ['cyl-len', 2, [1, 2, 3, 4, 6, 8]]]) {
+  const el = $(sel);
+  for (const u of units) {
+    const opt = document.createElement('option');
+    opt.value = String(u); opt.textContent = String(u);
+    if (u === def) opt.selected = true;
+    el.appendChild(opt);
+  }
+}
+state.cylBrush.r = 2; state.cylBrush.len = 4;
 
 // ---------- 剖切控件 ----------
 $('sec-on').addEventListener('change', (e) => { state.section.on = e.target.checked; recompute(); });
@@ -348,6 +430,11 @@ const draw = createDrawMode({
   onVoxels(voxels) {
     scene.setVoxels(voxels);
     if (document.body.dataset.mode === 'draw') applySection(voxels);
+  },
+  onCyls(list) {
+    pushHistory();
+    state.cyls.push(...list);
+    recompute();
   },
   onLoadBoxes(boxes) {
     pushHistory();
@@ -417,6 +504,7 @@ window.addEventListener('keydown', (e) => {
 
 // ---------- 启动 ----------
 state.boxes = EXAMPLES[0].boxes.map((b) => ({ ...b }));
+state.cyls = (EXAMPLES[0].cyls || []).map((c) => ({ ...c }));
 exSel.value = EXAMPLES[0].id;
 setMode('build');
 recompute();

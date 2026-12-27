@@ -170,6 +170,7 @@ body[data-mode="draw"] #panel { width: 545px; }
 .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; }
 .chip-over { background: #fbe3e0; color: #b03a2a; }
 .chip-under { background: #dff3e4; color: #1d7a41; }
+.chip-curve { background: #fdf3d8; color: #8a5b00; }
 #draw-hint {
   font-size: 12px; line-height: 1.8; color: #4c6070;
   background: #fffbe8; border: 1px solid #eadfa8; border-radius: 8px;

@@ -65,7 +65,7 @@ export function matchScore(voxels, extracted, masks, dn = DN) {
   const per = {};
   for (const v of VIEWS) {
     const ex = extracted[v];
-    if (!ex) continue;
+    if (!ex || ex.skipLines) continue; // 曲面视图：只提供剪影约束，不参与图线裁判
     const lv = computeViewLines(voxels, v);
     // 模型线转到画布坐标，与提取线（画布坐标）同系比较
     const meV = unitEdges(viewSegsToCanvas(v, b, lv.visible, dn));
@@ -118,7 +118,7 @@ export function interpret(extracted, opts = {}) {
     if (!hb) break;
     for (const v of VIEWS) {
       const ex = extracted[v];
-      if (!ex) continue;
+      if (!ex || ex.skipLines) continue; // 曲面视图不产生孔/挖假设
       const wAxis = RAY_AXIS[v];
       const w0 = wAxis === 'k' ? hb.k0 : wAxis === 'j' ? hb.j0 : hb.i0;
       const w1 = wAxis === 'k' ? hb.k1 : wAxis === 'j' ? hb.j1 : hb.i1;

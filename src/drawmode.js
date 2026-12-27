@@ -83,11 +83,11 @@ export function createDrawMode(hooks) {
       ctx.stroke();
       ctx.setLineDash([]);
     };
-    if (extracted[v]) {
+    if (extracted[v] && !extracted[v].hasCurves) {
       drawSegList(extracted[v].solid, 'rgba(14,127,168,0.9)', 1.2);
       drawSegList(extracted[v].dashed, 'rgba(14,127,168,0.7)', 1.0, [4, 3]);
     }
-    if (result && result.voxels.size) {
+    if (result && result.voxels.size && !(extracted[v] && extracted[v].hasCurves)) {
       const b = voxelBounds(result.voxels);
       const lv = computeViewLines(result.voxels, v);
       const vis = viewSegsToCanvas(v, b, lv.visible, DN);
@@ -169,6 +169,13 @@ export function createDrawMode(hooks) {
     if (Object.keys(active).length && result.voxels.size) {
       const ms = matchScore(result.voxels, active, masks);
       for (const vv of VIEWS) {
+        if (extracted[vv] && extracted[vv].hasCurves) {
+          statsHtml += ` · <span class="chip chip-curve">${VIEW_NAMES[vv]}曲面·仅剪影</span>`;
+          if (extracted[vv].circles && extracted[vv].circles.length) {
+            statsHtml += `<span class="chip chip-curve">⭘${extracted[vv].circles.length} 圆·点⭘转基元</span>`;
+          }
+          continue;
+        }
         if (!ms.per[vv]) continue;
         const p = ms.per[vv];
         statsHtml += ` · ${VIEW_NAMES[vv]}线 <b>${p.inter}/${p.total}</b>` + (p.sym ? `<span class="chip chip-over">Δ${p.sym}</span>` : '✓');
@@ -394,6 +401,9 @@ export function createDrawMode(hooks) {
     extracted[v] = {
       solid: ex.solid,     // 画布坐标（匹配与叠画用）
       dashed: ex.dashed,
+      circles: ex.circles || [],
+      hasCurves: ex.hasCurves,
+      skipLines: ex.hasCurves, // 曲面视图只提供剪影约束，不参与图线裁判
       sil: new Set([...ex.sil].map((s) => { const p = s.split(','); const [u, vv] = toMask(v, +p[0], +p[1]); return `${u},${vv}`; })),
       regions: ex.regions.map((rg) => new Set([...rg].map((s) => { const p = s.split(','); const [u, vv] = toMask(v, +p[0], +p[1]); return `${u},${vv}`; }))),
     };
@@ -411,9 +421,16 @@ export function createDrawMode(hooks) {
     carve = new Set(r.carve);
     reconstruct();
     const bad = Object.entries(r.per).filter(([, p]) => p.sym > 0 || !p.silOk);
-    $('draw-hint').innerHTML = bad.length
-      ? `🪄 已自动解释，但 <b>${bad.map(([v]) => VIEW_NAMES[v]).join('、')}</b> 仍有线对不上（Δ=差异线数）：对照青色提取线与深色模型线，用 涂/擦/挖/补 微调`
-      : '🪄 自动解释完成：<b>三视图所有线（含虚线）与实体完全吻合</b>，无需校对。可直接生成积木或开剖切';
+    const curved = VIEWS.filter((v) => extracted[v] && extracted[v].hasCurves);
+    if (curved.length) {
+      $('draw-hint').innerHTML =
+        `⚠ 检测到<b>曲面（圆弧/圆柱）</b>：${curved.map((v) => VIEW_NAMES[v]).join('、')}。当前核心是<b>平面体素表示</b>，` +
+        `曲面视图只参与剪影约束、不做线匹配，三维为阶梯近似<b>仅供参考</b>。精确曲面支持（圆柱基元+圆弧投影）在路线图中——这类题建议先用「搭积木」页签理解形体关系`;
+    } else {
+      $('draw-hint').innerHTML = bad.length
+        ? `🪄 已自动解释，但 <b>${bad.map(([v]) => VIEW_NAMES[v]).join('、')}</b> 仍有线对不上（Δ=差异线数）：对照青色提取线与深色模型线，用 涂/擦/挖/补 微调`
+        : '🪄 自动解释完成：<b>三视图所有线（含虚线）与实体完全吻合</b>，无需校对。可直接生成积木或开剖切';
+    }
     return true;
   }
 
@@ -438,6 +455,36 @@ export function createDrawMode(hooks) {
     for (const v of targets) if (recognizeView(v)) n++;
     if (n) runInterpret();
     else $('draw-hint').innerHTML = '没识别到轮廓：检查底图对齐与清晰度';
+  });
+
+  // ⭘：把检测到的圆转成圆柱基元（送入搭积木编辑器）
+  document.querySelectorAll('[data-circ]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const v = btn.dataset.circ;
+      const ex = extracted[v];
+      if (!ex || !ex.circles || !ex.circles.length || !result || !result.voxels.size) {
+        $('draw-hint').innerHTML = '先 🪄 识别出圆（曲面视图徽章会显示 ⭘n），再点 ⭘';
+        return;
+      }
+      const b = voxelBounds(result.voxels);
+      const AXIS = { front: 'z', top: 'y', left: 'x' };
+      const axis = AXIS[v];
+      const list = ex.circles.map((c) => {
+        const u = c.cx;
+        const vv = v === 'top' ? c.cy : DN - 1 - c.cy;
+        let c1, c2;
+        if (axis === 'z') { c1 = u; c2 = vv; }        // (x, y)
+        else if (axis === 'y') { c1 = u; c2 = vv; }   // (x, z)
+        else { c1 = vv; c2 = u; }                     // (y, z)
+        const a0 = axis === 'x' ? b.i0 : axis === 'y' ? b.j0 : b.k0;
+        const a1 = axis === 'x' ? b.i1 : axis === 'y' ? b.j1 : b.k1;
+        const op = masks[v].has(`${Math.round(u)},${Math.round(vv)}`) ? 'add' : 'sub';
+        return { axis, a0, a1, c1, c2, r: c.r, op };
+      });
+      hooks.onCyls(list);
+      $('draw-hint').innerHTML =
+        `⭘ 已按${VIEW_NAMES[v]}的 ${list.length} 个圆生成圆柱基元（圆心未涂色者判为孔）。切到「搭积木」页签可查看/编辑，三视图将画<b>真圆弧</b>`;
+    });
   });
   $('ul-set').addEventListener('click', () => uploadTo(selected));
   $('ul-del').addEventListener('click', () => {

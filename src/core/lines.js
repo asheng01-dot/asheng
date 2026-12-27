@@ -14,6 +14,7 @@ export const LINE_DEFAULTS = {
   gapMax: 0.9,      // 虚线间隔上限（格）
   dashCountMin: 2,  // 判定虚线所需短划数（首划常被相邻实线像素吞并，故取 2）
   minSeg: 0.9,      // 有效线段最小长度（格）：滤掉剖切符号/数字/尺寸界线等短划
+  curveThresh: 0.12, // 未被横/竖笔画覆盖的线像素占比超过此值 → 判定含曲线（圆弧）
 };
 
 function dilate1(src, W, H) {
@@ -146,6 +147,23 @@ export function extractView(px, opts = {}) {
   const hStrokes = strokes(hRuns, cs, o);   // c = 行 y
   const vStrokes = strokes(vRuns, cs, o);   // c = 列 x
 
+  // 曲线检测：统计未被任何横/竖笔画覆盖的线像素占比（圆弧=大量斜向像素）
+  let linePx = 0;
+  for (let i = 0; i < N; i++) if (line[i]) linePx++;
+  const covered = new Uint8Array(N);
+  for (const st of hStrokes) {
+    for (let c = st.c0; c <= st.c1; c++)
+      for (let t = st.s; t < st.e; t++) covered[c * W + t] = 1;
+  }
+  for (const st of vStrokes) {
+    for (let c = st.c0; c <= st.c1; c++)
+      for (let t = st.s; t < st.e; t++) covered[t * W + c] = 1;
+  }
+  let covPx = 0;
+  for (let i = 0; i < N; i++) if (line[i] && covered[i]) covPx++;
+  const curveRatio = linePx ? 1 - covPx / linePx : 0;
+  const hasCurves = curveRatio > o.curveThresh;
+
   const segs = (strokes, orient) => strokes.map((st) => {
     const coord = Math.round(((st.c0 + st.c1 + 1) / 2) / cs);
     const a = Math.round(st.s / cs);
@@ -229,7 +247,84 @@ export function extractView(px, opts = {}) {
       if (id >= 0) regionCells[id].add(`${cu},${cv}`);
     }
   }
-  return { solid, dashed, sil, regions: regionCells.filter((r) => r.size >= 1) };
+
+  // —— 圆检测：线像素连通块 → 去掉穿越的中心线 → 环状测试（周长≈πd）——
+  const comp2 = new Int32Array(N).fill(-1);
+  const comps = [];
+  for (let i = 0; i < N; i++) {
+    if (comp2[i] >= 0 || !line[i]) continue;
+    const id = comps.length;
+    const pix = [];
+    const st = [i];
+    comp2[i] = id;
+    while (st.length) {
+      const j = st.pop();
+      pix.push(j);
+      const x = j % W, y = (j / W) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
+          const n = yy * W + xx;
+          if (comp2[n] >= 0 || !line[n]) continue;
+          comp2[n] = id;
+          st.push(n);
+        }
+      }
+    }
+    comps.push(pix);
+  }
+  const circles = [];
+  for (const pix of comps) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const j of pix) {
+      const x = j % W, y = (j / W) | 0;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+    // 去掉穿越中心线（横/竖长笔画，两端伸出包围盒 ≥1.5 格）
+    const keep = [];
+    for (const j of pix) {
+      const x = j % W, y = (j / W) | 0;
+      let onCenter = false;
+      for (const st of hStrokes) {
+        if (y >= st.c0 && y <= st.c1 && st.s < x0 - 0.8 * cs && st.e > x1 + 0.8 * cs) { onCenter = true; break; }
+      }
+      if (!onCenter) {
+        for (const st of vStrokes) {
+          if (x >= st.c0 && x <= st.c1 && st.s < y0 - 0.8 * cs && st.e > y1 + 0.8 * cs) { onCenter = true; break; }
+        }
+      }
+      if (!onCenter) keep.push(j);
+    }
+    if (keep.length < 30) continue;
+    x0 = Infinity; x1 = -Infinity; y0 = Infinity; y1 = -Infinity;
+    for (const j of keep) {
+      const x = j % W, y = (j / W) | 0;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (w < 12 || h < 12) continue;
+    const aspect = w / h;
+    if (aspect < 0.8 || aspect > 1.25) continue;
+    // 线厚比：环像素数 / 圆周长 应在合理线宽范围（1~3.5 px）
+    const perim = Math.PI * (w + h) / 2;
+    const thick = keep.length / perim;
+    if (thick < 0.8 || thick > 3.5) continue;
+    // 四角空测试：圆不碰包围盒四角；矩形/多边形必占角
+    const cq = Math.max(3, Math.floor(Math.min(w, h) / 8));
+    let corner = false;
+    for (const j of keep) {
+      const x = j % W, y = (j / W) | 0;
+      const dx = Math.min(x - x0, x1 - x), dy = Math.min(y - y0, y1 - y);
+      if (dx <= cq && dy <= cq) { corner = true; break; }
+    }
+    if (corner) continue;
+    circles.push({ cx: (x0 + x1 + 1) / 2 / cs, cy: (y0 + y1 + 1) / 2 / cs, r: (w + h) / 4 / cs });
+  }
+
+  return { solid, dashed, sil, regions: regionCells.filter((r) => r.size >= 1), curveRatio, hasCurves, circles };
 }
 
 /** 线段集合 → 单元边集合（"h|y|x" / "v|x|y"）；兼容 {orient,coord,a,b} 与 {x1,y1,x2,y2} 两种格式 */

@@ -84,12 +84,16 @@ function subtractIntervals(hidList, visList) {
  * @param {'front'|'top'|'left'} viewId
  * @returns {{U:number,V:number,visible:Array<{x1,y1,x2,y2}>,hidden:Array,label:string}}
  */
-export function computeViewLines(voxels, viewId) {
+/**
+ * 视图深度图：D=前表面深度、L=后表面深度、gapFaces=中段空腔内壁深度集合。
+ * 供图线计算与圆柱解析投影共用。
+ */
+export function depthMaps(voxels, viewId) {
   const def = VIEW_DEFS[viewId];
   const bounds = voxelBounds(voxels);
-  const empty = { U: 0, V: 0, visible: [], hidden: [], label: def.label };
-  if (!bounds) return empty;
-
+  if (!bounds) {
+    return { U: 0, V: 0, W: 0, occ: null, D: null, L: null, gapFaces: null, def, bounds: null, wSign: def.wSign };
+  }
   const U = axisSize(bounds, def.u);
   const V = axisSize(bounds, def.v);
   const W = axisSize(bounds, def.w);
@@ -99,8 +103,6 @@ export function computeViewLines(voxels, viewId) {
   const wSign = def.wSign;
 
   // 深度换算：run [t1,t2) 为一段连续占用（t 是沿视线轴的格子序号，0..W-1）
-  //   近面深度 nearS = wSign>0 ? t1 : W-t2   （wSign<0 时观察者在正侧，t 大者更近）
-  //   远面深度 farS  = wSign>0 ? t2 : W-t1
   const nearS = (t1, t2) => (wSign > 0 ? t1 : W - t2);
   const farS = (t1, t2) => (wSign > 0 ? t2 : W - t1);
 
@@ -147,14 +149,29 @@ export function computeViewLines(voxels, viewId) {
     D[idx] = nearS(firstHit[0], firstHit[1]);
     L[idx] = farS(lastHit[0], lastHit[1]);
     for (let r = 0; r + 1 < runs.length; r++) {
-      // 中段空腔：夹住空腔的两个内壁（朝向随观察方向镜像）都是不可见面
-      const a = runs[r], b = runs[r + 1];
+      // 中段空腔：夹住空腔的两个内壁（朝向随观察方向镜像）都是不可见面上
+      const ra = runs[r], rb = runs[r + 1];
       let set = gapFaces[idx];
       if (!set) gapFaces[idx] = set = new Set();
-      set.add(wSign > 0 ? farS(a[0], a[1]) : nearS(a[0], a[1]));
-      set.add(wSign > 0 ? nearS(b[0], b[1]) : farS(b[0], b[1]));
+      set.add(wSign > 0 ? farS(ra[0], ra[1]) : nearS(ra[0], ra[1]));
+      set.add(wSign > 0 ? nearS(rb[0], rb[1]) : farS(rb[0], rb[1]));
     }
   }
+  return { U, V, W, occ, D, L, gapFaces, def, bounds, uBase, vBase, wBase, wSign, nearS, farS };
+}
+
+/**
+ * 计算单个视图的全部图线。
+ * @param {Set<string>} voxels 体素集合（"i,j,k"）
+ * @param {'front'|'top'|'left'} viewId
+ * @returns {{U:number,V:number,visible:Array<{x1,y1,x2,y2}>,hidden:Array,label:string}}
+ */
+export function computeViewLines(voxels, viewId) {
+  const def = VIEW_DEFS[viewId];
+  const dm = depthMaps(voxels, viewId);
+  const { U, V, occ, D, L, gapFaces } = dm;
+  const empty = { U: 0, V: 0, visible: [], hidden: [], label: def.label };
+  if (!occ) return empty;
 
   const visH = makeSegMap(), visV = makeSegMap();
   const hidH = makeSegMap(), hidV = makeSegMap();

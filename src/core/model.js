@@ -100,6 +100,48 @@ export function boxContainsVoxel(b, i, j, k) {
   return i >= r.i0 && i < r.i1 && j >= r.j0 && j < r.j1 && k >= r.k0 && k < r.k1;
 }
 
+// ------------------------------------------------------------
+// 圆柱基元：{axis:'x'|'y'|'z', a0,a1(轴范围,格,开), c1,c2(另两轴圆心,格,可.5), r(半径,格,可.5), op:'add'|'sub'}
+// 体素判定 = 格中心落在圆内且轴范围内
+// ------------------------------------------------------------
+
+/** 圆柱包含的体素集合 */
+export function cylVoxels(cy) {
+  const out = new Set();
+  const r2 = cy.r * cy.r;
+  const a0 = Math.max(0, Math.floor(cy.a0));
+  const a1 = Math.min(MAX_CELLS, Math.ceil(cy.a1));
+  const o0 = Math.max(0, Math.floor(cy.c1 - cy.r - 1));
+  const o1 = Math.min(MAX_CELLS, Math.ceil(cy.c1 + cy.r + 1));
+  const p0 = Math.max(0, Math.floor(cy.c2 - cy.r - 1));
+  const p1 = Math.min(MAX_CELLS, Math.ceil(cy.c2 + cy.r + 1));
+  for (let a = a0; a < a1; a++) {
+    for (let u = o0; u < o1; u++) {
+      const du = u + 0.5 - cy.c1;
+      for (let v = p0; v < p1; v++) {
+        const dv = v + 0.5 - cy.c2;
+        if (du * du + dv * dv <= r2) {
+          if (cy.axis === 'x') out.add(key(a, u, v));
+          else if (cy.axis === 'y') out.add(key(u, a, v));
+          else out.add(key(u, v, a));
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** 积木 + 圆柱（加/减）→ 最终体素集合 */
+export function evalSolid(boxes, cyls) {
+  const vox = boxesToVoxels(boxes || []);
+  for (const cy of cyls || []) {
+    const cv = cylVoxels(cy);
+    if (cy.op === 'sub') { for (const s of cv) vox.delete(s); }
+    else { for (const s of cv) vox.add(s); }
+  }
+  return vox;
+}
+
 /** 积木的显示文字，例如 “#2 位置(1, 0.5, 0) 尺寸 2×1×0.5” */
 export function boxLabel(b, idx) {
   const nb = normalizeBox(b);

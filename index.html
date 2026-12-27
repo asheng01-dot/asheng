@@ -28,6 +28,17 @@
       <button id="mode-orbit" class="mode" title="快捷键 O">漫游</button>
     </div>
     <div class="group build-only">
+      <button id="cyl-toggle" class="mode" title="圆柱笔刷：单击放置圆柱/圆孔">圆柱笔刷</button>
+      <select id="cyl-axis" title="圆柱轴向">
+        <option value="z">轴=深度</option>
+        <option value="x">轴=长度</option>
+        <option value="y">轴=高度</option>
+      </select>
+      <label class="sel">半径<select id="cyl-r"></select></label>
+      <label class="sel">长<select id="cyl-len"></select></label>
+      <button id="cyl-op" class="mode" title="切换 加料/打孔">加料</button>
+    </div>
+    <div class="group build-only">
       <label class="sel">积木尺寸
         长<select id="brush-w"></select>
         宽<select id="brush-d"></select>
@@ -120,7 +131,8 @@
         <div class="dcell" data-view="front">
           <div class="dhead">主视图 <span class="dsub">长×高</span>
             <button data-adopt="front" title="把系统推导结果采纳为本视图涂色">✓采纳</button>
-            <button data-recog="front" title="按底图自动识别本视图轮廓">🪄</button>
+            <button data-circ="front" title="把检测到的圆生成圆柱基元">⭘</button>
+            <button data-recog="front" title="按底图自动识别本视图（线级：自动判孔/盲槽）">🪄</button>
             <button data-ulfor="front" title="给主视图上传底图">📷</button>
             <button data-clearv="front" title="清空主视图涂色">✕</button>
           </div>
@@ -129,7 +141,8 @@
         <div class="dcell" data-view="left">
           <div class="dhead">左视图 <span class="dsub">右方=物体前面</span>
             <button data-adopt="left" title="把系统推导结果采纳为本视图涂色">✓采纳</button>
-            <button data-recog="left" title="按底图自动识别本视图轮廓">🪄</button>
+            <button data-circ="left" title="把检测到的圆生成圆柱基元">⭘</button>
+            <button data-recog="left" title="按底图自动识别本视图（线级：自动判孔/盲槽）">🪄</button>
             <button data-ulfor="left" title="给左视图上传底图">📷</button>
             <button data-clearv="left" title="清空左视图涂色">✕</button>
           </div>
@@ -138,7 +151,8 @@
         <div class="dcell" data-view="top">
           <div class="dhead">俯视图 <span class="dsub">下方=物体前面</span>
             <button data-adopt="top" title="把系统推导结果采纳为本视图涂色">✓采纳</button>
-            <button data-recog="top" title="按底图自动识别本视图轮廓">🪄</button>
+            <button data-circ="top" title="把检测到的圆生成圆柱基元">⭘</button>
+            <button data-recog="top" title="按底图自动识别本视图（线级：自动判孔/盲槽）">🪄</button>
             <button data-ulfor="top" title="给俯视图上传底图">📷</button>
             <button data-clearv="top" title="清空俯视图涂色">✕</button>
           </div>
