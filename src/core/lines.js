@@ -13,6 +13,7 @@ export const LINE_DEFAULTS = {
   dashLenMax: 0.9,  // 虚线短划最大长度（格）
   gapMax: 0.9,      // 虚线间隔上限（格）
   dashCountMin: 2,  // 判定虚线所需短划数（首划常被相邻实线像素吞并，故取 2）
+  minSeg: 0.9,      // 有效线段最小长度（格）：滤掉剖切符号/数字/尺寸界线等短划
 };
 
 function dilate1(src, W, H) {
@@ -153,8 +154,10 @@ export function extractView(px, opts = {}) {
   }).filter((s) => s.b > s.a);
 
   const all = [...segs(hStrokes, 'h'), ...segs(vStrokes, 'v')];
-  const solid = mergeSegs(all.filter((s) => !s.dashed));
-  const dashed = mergeSegs(all.filter((s) => s.dashed));
+  // 长度过滤：剖切符号箭头、数字笔画、尺寸界线等短划不参与图线匹配
+  const kept = all.filter((s) => (s.b - s.a) >= o.minSeg);
+  const solid = mergeSegs(kept.filter((s) => !s.dashed));
+  const dashed = mergeSegs(kept.filter((s) => s.dashed));
 
   // —— 剪影 + 闭合区域 ——
   let ld = line;
@@ -173,14 +176,27 @@ export function extractView(px, opts = {}) {
     if (y > 0) push(i - W);
     if (y < H - 1) push(i + W);
   }
+  // 剪影：中心像素判定 + 内部占比，避免粗轮廓线在半格错位时把外侧半格涂进来
   const sil = new Set();
   for (let cv = 0; cv < dn; cv++) {
     const y0 = Math.floor(cv * H / dn), y1 = Math.max(y0 + 1, Math.floor((cv + 1) * H / dn));
+    const yc = (y0 + y1 - 1) >> 1;
     for (let cu = 0; cu < dn; cu++) {
       const x0 = Math.floor(cu * W / dn), x1 = Math.max(x0 + 1, Math.floor((cu + 1) * W / dn));
-      let hit = 0, tot = 0;
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { tot++; if (ld[y * W + x] || !outside[y * W + x]) hit++; }
-      if (tot && hit / tot >= 0.5) sil.add(`${cu},${cv}`);
+      const xc = (x0 + x1 - 1) >> 1;
+      let interior = 0, out = 0, tot = 0;
+      for (let y = y0; y < y1; y++) {
+        const row = y * W;
+        for (let x = x0; x < x1; x++) {
+          tot++;
+          const i = row + x;
+          if (outside[i]) out++;
+          else if (!ld[i]) interior++;
+        }
+      }
+      const centerNotOutside = !outside[yc * W + xc];
+      const iFrac = interior / tot, oFrac = out / tot;
+      if (iFrac >= 0.5 || (centerNotOutside && iFrac > oFrac)) sil.add(`${cu},${cv}`);
     }
   }
   // 闭合区域 = 非线且非外部 的连通块 → 格集合（按格中心判定，避免边界格污染）
