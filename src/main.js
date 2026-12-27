@@ -130,36 +130,22 @@ function cutSpecForSheet(s, b) {
   return { viewId: 'top', orient: 'h', pos: s.c - b.k0, arrow, label: 'A' };
 }
 
-function recompute() {
-  currentVoxels = boxesToVoxels(state.boxes);
-  scene.setVoxels(currentVoxels);
-  currentViews = computeAllViews(currentVoxels);
-
-  // 剖切
+/** 剖切工作台：对给定体素源生效（搭积木模式与画三视图模式共用）。返回图纸剖切标记或 null */
+function applySection(voxels) {
   const s = state.section;
+  const b = voxelBounds(voxels);
   let sec = null;
-  const b = voxelBounds(currentVoxels);
   if (s.on && b) {
     const base = s.axis === 'x' ? b.i0 : s.axis === 'y' ? b.j0 : b.k0;
     const size = s.axis === 'x' ? b.i1 - b.i0 : s.axis === 'y' ? b.j1 - b.j0 : b.k1 - b.k0;
     s.c = Math.min(Math.max(s.c, base), base + size);
     const slider = $('sec-pos');
     slider.min = String(base); slider.max = String(base + size); slider.value = String(s.c);
-    sec = computeSection(currentVoxels, s);
+    sec = computeSection(voxels, s);
   }
-  const sheetRes = composeSheet(currentViews, {
-    cell: 14,
-    showHidden: state.showHidden,
-    showGuides: state.showGuides,
-    cut: s.on && b ? cutSpecForSheet(s, b) : null,
-    sub: `1 格 = 0.5 单位 = 5 mm · ${state.boxes.length} 块积木`,
-  });
-  lastLayout = sheetRes.layout;
-  sheetEl.innerHTML = sheetRes.svg;
-
   if (sec) {
     scene.setVoxels(sec.kept);
-    scene.setGhostVoxels(currentVoxels);
+    scene.setGhostVoxels(voxels);
     scene.setCutFace(sec.regionVoxels, s.axis, s.c, s.dir === 1);
     $('section-box').innerHTML = composeSectionSheet(sec, { cell: 12 }).svg;
     $('sec-info').textContent =
@@ -170,6 +156,24 @@ function recompute() {
     $('section-box').innerHTML = '';
     $('sec-info').textContent = '';
   }
+  return s.on && b ? cutSpecForSheet(s, b) : null;
+}
+
+function recompute() {
+  currentVoxels = boxesToVoxels(state.boxes);
+  scene.setVoxels(currentVoxels);
+  currentViews = computeAllViews(currentVoxels);
+
+  const cutMark = applySection(currentVoxels);
+  const sheetRes = composeSheet(currentViews, {
+    cell: 14,
+    showHidden: state.showHidden,
+    showGuides: state.showGuides,
+    cut: cutMark,
+    sub: `1 格 = 0.5 单位 = 5 mm · ${state.boxes.length} 块积木`,
+  });
+  lastLayout = sheetRes.layout;
+  sheetEl.innerHTML = sheetRes.svg;
 
   renderBoxList();
   statsEl.textContent = `（${state.boxes.length} 块 / ${currentVoxels.size} 体素）`;
@@ -341,7 +345,10 @@ for (const btn of document.querySelectorAll('[data-cam]')) {
 // ---------- 页签：搭积木 / 画三视图 ----------
 const DRAW_HINT = '画三视图：左键旋转 / 滚轮缩放 / 右键平移 —— 左侧实体随右侧涂色<b>实时重建</b>；按 1 2 3 4 切换标准视角';
 const draw = createDrawMode({
-  onVoxels(voxels) { scene.setVoxels(voxels); },
+  onVoxels(voxels) {
+    scene.setVoxels(voxels);
+    if (document.body.dataset.mode === 'draw') applySection(voxels);
+  },
   onLoadBoxes(boxes) {
     pushHistory();
     state.boxes = boxes;
@@ -357,6 +364,16 @@ function setTab(t) {
   $('tab-draw').classList.toggle('active', t === 'draw');
   $('sheet-section').hidden = t !== 'build';
   $('draw-panel').hidden = t !== 'draw';
+  // 剖切工作台在两个页签间移动（数据源自动切换：积木体素 / 重建体素）
+  const secCtl = $('section-ctl'), secBox = $('section-box');
+  if (t === 'draw') {
+    const anchor = $('draw-actions');
+    anchor.parentNode.insertBefore(secCtl, anchor);
+    anchor.parentNode.insertBefore(secBox, anchor);
+  } else {
+    $('sheet-section').insertBefore(secCtl, sheetEl);
+    $('sheet-section').insertBefore(secBox, sheetEl.nextSibling);
+  }
   if (t === 'draw') {
     scene.setMode('orbit');
     hintEl.innerHTML = DRAW_HINT;

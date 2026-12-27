@@ -1,0 +1,230 @@
+// ============================================================
+// lines.js —— 线稿提取：从底图像素中提取 横/竖 线段（区分实线/虚线）、
+//             闭合区域（孔候选）、剪影蒙版（纯函数，无 DOM）
+// 适用对象：轴对齐线画（工程制图三视图均为横竖线），白底深线。
+// 坐标：输出全部为“画布格坐标”（col, row，row 向下），格 = 图像宽/dn。
+// ============================================================
+
+export const LINE_DEFAULTS = {
+  dn: 20,        // 网格每边格数
+  thresh: 165,   // 灰度阈值
+  dilate: 1,     // 仅用于剪影泛洪的闭缝膨胀
+  minRun: 3,     // 像素游程下限（含虚线短划）
+  dashLenMax: 0.9,  // 虚线短划最大长度（格）
+  gapMax: 0.9,      // 虚线间隔上限（格）
+  dashCountMin: 2,  // 判定虚线所需短划数（首划常被相邻实线像素吞并，故取 2）
+};
+
+function dilate1(src, W, H) {
+  const out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (src[i]) { out[i] = 1; continue; }
+      let hit = 0;
+      for (let dy = -1; dy <= 1 && !hit; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= H) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx >= 0 && xx < W && src[yy * W + xx]) { hit = 1; break; }
+        }
+      }
+      out[i] = hit;
+    }
+  }
+  return out;
+}
+
+/** 提取一行/一列的游程 */
+function runsAlong(get, len, cross) {
+  const out = [];
+  for (let c = 0; c < cross; c++) {
+    let s = -1;
+    for (let t = 0; t <= len; t++) {
+      const on = t < len && get(t, c);
+      if (on && s < 0) s = t;
+      if (!on && s >= 0) { out.push({ c, s, e: t }); s = -1; }
+    }
+  }
+  return out;
+}
+
+/** 把游程聚合成笔画：先按线宽聚簇，再把同线带上的短划链成虚线笔画 */
+function strokes(runs, cs, o) {
+  const els = [];
+  for (const r of runs) {
+    if (r.e - r.s < o.minRun) continue;
+    let g = null;
+    for (const cand of els) {
+      if (r.c > cand.c1 + 1 || r.c < cand.c0 - 1) continue;
+      const overlap = Math.min(cand.e, r.e) - Math.max(cand.s, r.s);
+      // 只与“几乎同范围”的游程合并（线宽聚簇）；虚线短划不得并入长实线
+      if (overlap >= 0.6 * Math.max(cand.e - cand.s, r.e - r.s)) { g = cand; break; }
+    }
+    if (!g) els.push({ c0: r.c, c1: r.c, s: r.s, e: r.e });
+    else {
+      g.c0 = Math.min(g.c0, r.c); g.c1 = Math.max(g.c1, r.c);
+      g.s = Math.min(g.s, r.s); g.e = Math.max(g.e, r.e);
+    }
+  }
+  els.sort((a, b) => (a.c0 + a.c1) - (b.c0 + b.c1) || a.s - b.s);
+  const out = [];
+  const used = new Array(els.length).fill(false);
+  for (let i = 0; i < els.length; i++) {
+    if (used[i]) continue;
+    const chain = [els[i]];
+    used[i] = true;
+    let j = i + 1;
+    while (j < els.length) {
+      const a = chain[chain.length - 1], b = els[j];
+      const sameBand = Math.abs((a.c0 + a.c1) / 2 - (b.c0 + b.c1) / 2) <= 2;
+      const gap = b.s - a.e;
+      const shortA = (a.e - a.s) <= o.dashLenMax * cs;
+      const shortB = (b.e - b.s) <= o.dashLenMax * cs;
+      if (sameBand && gap >= 1 && gap <= o.gapMax * cs && shortA && shortB) {
+        chain.push(b); used[j] = true; j++;
+      } else break;
+    }
+    let c0 = Infinity, c1 = -Infinity;
+    for (const e of chain) { c0 = Math.min(c0, e.c0); c1 = Math.max(c1, e.c1); }
+    out.push({
+      c0, c1,
+      s: chain[0].s,
+      e: chain[chain.length - 1].e,
+      dashed: chain.length >= o.dashCountMin,
+    });
+  }
+  return out;
+}
+
+function mergeSegs(list) {
+  const map = new Map();
+  for (const s of list) {
+    const k = `${s.orient}|${s.coord}`;
+    let l = map.get(k);
+    if (!l) map.set(k, (l = []));
+    l.push([s.a, s.b]);
+  }
+  const out = [];
+  for (const [k, l] of map) {
+    l.sort((p, q) => p[0] - q[0]);
+    const [orient, coord] = k.split('|');
+    let cur = null;
+    for (const [a, b] of l) {
+      if (cur && a <= cur[1]) cur[1] = Math.max(cur[1], b);
+      else { if (cur) out.push({ orient, coord: +coord, a: cur[0], b: cur[1] }); cur = [a, b]; }
+    }
+    if (cur) out.push({ orient, coord: +coord, a: cur[0], b: cur[1] });
+  }
+  return out;
+}
+
+/**
+ * @param {{data:Uint8ClampedArray|Uint8Array,width:number,height:number}} px
+ * @returns {{solid:Array, dashed:Array, sil:Set<string>, regions:Array<Set<string>>}}
+ *   solid/dashed: [{orient:'h'|'v', coord, a, b}] 格坐标线段（h: y=coord, x∈[a,b)）
+ */
+export function extractView(px, opts = {}) {
+  const o = { ...LINE_DEFAULTS, ...opts };
+  const { data, width: W, height: H } = px;
+  const dn = o.dn;
+  const cs = W / dn;
+  const N = W * H;
+
+  const line = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = data[i * 4 + 3];
+    const gray = (data[i * 4] * 299 + data[i * 4 + 1] * 587 + data[i * 4 + 2] * 114) / 1000;
+    if (a > 40 && gray < o.thresh) line[i] = 1;
+  }
+
+  // —— 笔画提取（横 / 竖）——
+  const hRuns = runsAlong((x, y) => line[y * W + x] === 1, W, H);
+  const vRuns = runsAlong((y, x) => line[y * W + x] === 1, H, W);
+  const hStrokes = strokes(hRuns, cs, o);   // c = 行 y
+  const vStrokes = strokes(vRuns, cs, o);   // c = 列 x
+
+  const segs = (strokes, orient) => strokes.map((st) => {
+    const coord = Math.round(((st.c0 + st.c1 + 1) / 2) / cs);
+    const a = Math.round(st.s / cs);
+    const b = Math.round(st.e / cs);
+    return { orient, coord, a: Math.min(a, b), b: Math.max(a, b), dashed: st.dashed };
+  }).filter((s) => s.b > s.a);
+
+  const all = [...segs(hStrokes, 'h'), ...segs(vStrokes, 'v')];
+  const solid = mergeSegs(all.filter((s) => !s.dashed));
+  const dashed = mergeSegs(all.filter((s) => s.dashed));
+
+  // —— 剪影 + 闭合区域 ——
+  let ld = line;
+  for (let d = 0; d < o.dilate; d++) ld = dilate1(ld, W, H);
+  const outside = new Uint8Array(N);
+  const stack = new Int32Array(N);
+  let sp = 0;
+  const push = (i) => { if (!outside[i] && !ld[i]) { outside[i] = 1; stack[sp++] = i; } };
+  for (let x = 0; x < W; x++) { push(x); push((H - 1) * W + x); }
+  for (let y = 0; y < H; y++) { push(y * W); push(y * W + W - 1); }
+  while (sp > 0) {
+    const i = stack[--sp];
+    const x = i % W, y = (i / W) | 0;
+    if (x > 0) push(i - 1);
+    if (x < W - 1) push(i + 1);
+    if (y > 0) push(i - W);
+    if (y < H - 1) push(i + W);
+  }
+  const sil = new Set();
+  for (let cv = 0; cv < dn; cv++) {
+    const y0 = Math.floor(cv * H / dn), y1 = Math.max(y0 + 1, Math.floor((cv + 1) * H / dn));
+    for (let cu = 0; cu < dn; cu++) {
+      const x0 = Math.floor(cu * W / dn), x1 = Math.max(x0 + 1, Math.floor((cu + 1) * W / dn));
+      let hit = 0, tot = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { tot++; if (ld[y * W + x] || !outside[y * W + x]) hit++; }
+      if (tot && hit / tot >= 0.5) sil.add(`${cu},${cv}`);
+    }
+  }
+  // 闭合区域 = 非线且非外部 的连通块 → 格集合（按格中心判定，避免边界格污染）
+  const comp = new Int32Array(N).fill(-1);
+  const regions = [];
+  for (let i = 0; i < N; i++) {
+    if (comp[i] >= 0 || ld[i] || outside[i]) continue;
+    const id = regions.length;
+    regions.push(id);
+    const st2 = [i];
+    comp[i] = id;
+    while (st2.length) {
+      const j = st2.pop();
+      const x = j % W, y = (j / W) | 0;
+      const nb = [j - 1, j + 1, j - W, j + W];
+      for (const n of nb) {
+        if (n < 0 || n >= N) continue;
+        if (comp[n] >= 0 || ld[n] || outside[n]) continue;
+        comp[n] = id;
+        st2.push(n);
+      }
+    }
+  }
+  const regionCells = regions.map(() => new Set());
+  for (let cv = 0; cv < dn; cv++) {
+    const yc = Math.min(H - 1, Math.floor((cv + 0.5) * H / dn));
+    for (let cu = 0; cu < dn; cu++) {
+      const xc = Math.min(W - 1, Math.floor((cu + 0.5) * W / dn));
+      const id = comp[yc * W + xc];
+      if (id >= 0) regionCells[id].add(`${cu},${cv}`);
+    }
+  }
+  return { solid, dashed, sil, regions: regionCells.filter((r) => r.size >= 1) };
+}
+
+/** 线段集合 → 单元边集合（"h|y|x" / "v|x|y"）；兼容 {orient,coord,a,b} 与 {x1,y1,x2,y2} 两种格式 */
+export function unitEdges(segs) {
+  const out = new Set();
+  for (const s of segs) {
+    let orient, coord, a, b;
+    if (s.orient) { orient = s.orient; coord = s.coord; a = s.a; b = s.b; }
+    else if (s.x1 === s.x2) { orient = 'v'; coord = s.x1; a = Math.min(s.y1, s.y2); b = Math.max(s.y1, s.y2); }
+    else { orient = 'h'; coord = s.y1; a = Math.min(s.x1, s.x2); b = Math.max(s.x1, s.x2); }
+    for (let t = a; t < b; t++) out.add(`${orient}|${coord}|${t}`);
+  }
+  return out;
+}
