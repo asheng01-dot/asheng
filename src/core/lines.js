@@ -281,53 +281,64 @@ export function extractView(px, opts = {}) {
     comps.push(pix);
   }
   const circles = [];
-  for (const pix of comps) {
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (const j of pix) {
-      const x = j % W, y = (j / W) | 0;
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-    }
-    // 去掉穿越中心线（横/竖长笔画，两端伸出包围盒 ≥1.5 格）
-    const keep = [];
-    for (const j of pix) {
-      const x = j % W, y = (j / W) | 0;
-      let onCenter = false;
-      for (const st of hStrokes) {
-        if (y >= st.c0 && y <= st.c1 && st.s < x0 - 0.8 * cs && st.e > x1 + 0.8 * cs) { onCenter = true; break; }
+  for (let pix0 of comps) {
+    let pix = pix0;
+    // 剥环迭代：外圆检出后剥掉该环像素，继续检同心内圆（最多 3 层）
+    for (let iter = 0; iter < 3 && pix.length >= 30; iter++) {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const j of pix) {
+        const x = j % W, y = (j / W) | 0;
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
       }
-      if (!onCenter) {
-        for (const st of vStrokes) {
-          if (x >= st.c0 && x <= st.c1 && st.s < y0 - 0.8 * cs && st.e > y1 + 0.8 * cs) { onCenter = true; break; }
+      // 去掉穿越中心线（两端伸出包围盒 ≥0.8 格的长笔画）
+      const keep = [];
+      for (const j of pix) {
+        const x = j % W, y = (j / W) | 0;
+        let onCenter = false;
+        for (const st of hStrokes) {
+          if (y >= st.c0 && y <= st.c1 && st.s < x0 - 0.8 * cs && st.e > x1 + 0.8 * cs) { onCenter = true; break; }
         }
+        if (!onCenter) {
+          for (const st of vStrokes) {
+            if (x >= st.c0 && x <= st.c1 && st.s < y0 - 0.8 * cs && st.e > y1 + 0.8 * cs) { onCenter = true; break; }
+          }
+        }
+        if (!onCenter) keep.push(j);
       }
-      if (!onCenter) keep.push(j);
+      if (keep.length < 30) break;
+      x0 = Infinity; x1 = -Infinity; y0 = Infinity; y1 = -Infinity;
+      for (const j of keep) {
+        const x = j % W, y = (j / W) | 0;
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+      const w = x1 - x0 + 1, h = y1 - y0 + 1;
+      if (w < 12 || h < 12) break;
+      const aspect = w / h;
+      if (aspect < 0.8 || aspect > 1.25) break;
+      // 线厚比放宽到 6：真实底图线粗、且环上可能粘连短线；多边形靠四角测试排除
+      const perim = Math.PI * (w + h) / 2;
+      const thick = keep.length / perim;
+      if (thick < 0.8 || thick > 6) break;
+      // 四角空测试：圆不碰包围盒四角；矩形/多边形必占角
+      const cq = Math.max(3, Math.floor(Math.min(w, h) / 8));
+      let corner = false;
+      for (const j of keep) {
+        const x = j % W, y = (j / W) | 0;
+        const dx = Math.min(x - x0, x1 - x), dy = Math.min(y - y0, y1 - y);
+        if (dx <= cq && dy <= cq) { corner = true; break; }
+      }
+      if (corner) break;
+      const cx = (x0 + x1 + 1) / 2, cy = (y0 + y1 + 1) / 2, r = (w + h) / 4;
+      circles.push({ cx: cx / cs, cy: cy / cs, r: r / cs });
+      // 剥掉本环（含线厚）像素，继续内环
+      const band = Math.max(2.5, thick + 1);
+      pix = keep.filter((j) => {
+        const x = j % W, y = (j / W) | 0;
+        return Math.abs(Math.hypot(x - cx, y - cy) - r) > band;
+      });
     }
-    if (keep.length < 30) continue;
-    x0 = Infinity; x1 = -Infinity; y0 = Infinity; y1 = -Infinity;
-    for (const j of keep) {
-      const x = j % W, y = (j / W) | 0;
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-    }
-    const w = x1 - x0 + 1, h = y1 - y0 + 1;
-    if (w < 12 || h < 12) continue;
-    const aspect = w / h;
-    if (aspect < 0.8 || aspect > 1.25) continue;
-    // 线厚比：环像素数 / 圆周长 应在合理线宽范围（1~3.5 px）
-    const perim = Math.PI * (w + h) / 2;
-    const thick = keep.length / perim;
-    if (thick < 0.8 || thick > 3.5) continue;
-    // 四角空测试：圆不碰包围盒四角；矩形/多边形必占角
-    const cq = Math.max(3, Math.floor(Math.min(w, h) / 8));
-    let corner = false;
-    for (const j of keep) {
-      const x = j % W, y = (j / W) | 0;
-      const dx = Math.min(x - x0, x1 - x), dy = Math.min(y - y0, y1 - y);
-      if (dx <= cq && dy <= cq) { corner = true; break; }
-    }
-    if (corner) continue;
-    circles.push({ cx: (x0 + x1 + 1) / 2 / cs, cy: (y0 + y1 + 1) / 2 / cs, r: (w + h) / 4 / cs });
   }
 
   // 曲线判定 = 三证据合一：未覆盖像素占比 / 短弦笔画占比 / 圆检测命中
