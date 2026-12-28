@@ -123,6 +123,37 @@ function mergeSegs(list) {
   return out;
 }
 
+/** 像素索引数组 → 最大 8-连通块 */
+function largestComp(pix, W, H) {
+  if (pix.length < 2) return pix;
+  const set = new Set(pix);
+  const seen = new Set();
+  let best = [];
+  for (const start of pix) {
+    if (seen.has(start)) continue;
+    const comp = [];
+    const st = [start];
+    seen.add(start);
+    while (st.length) {
+      const j = st.pop();
+      comp.push(j);
+      const x = j % W, y = (j / W) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
+          const n = yy * W + xx;
+          if (seen.has(n) || !set.has(n)) continue;
+          seen.add(n);
+          st.push(n);
+        }
+      }
+    }
+    if (comp.length > best.length) best = comp;
+  }
+  return best;
+}
+
 /**
  * @param {{data:Uint8ClampedArray|Uint8Array,width:number,height:number}} px
  * @returns {{solid:Array, dashed:Array, sil:Set<string>, regions:Array<Set<string>>}}
@@ -317,10 +348,10 @@ export function extractView(px, opts = {}) {
       if (w < 12 || h < 12) break;
       const aspect = w / h;
       if (aspect < 0.8 || aspect > 1.25) break;
-      // 线厚比放宽到 6：真实底图线粗、且环上可能粘连短线；多边形靠四角测试排除
+      // 线厚比放宽到 12：真实底图线粗、环上常粘连直边；多边形靠四角测试排除
       const perim = Math.PI * (w + h) / 2;
       const thick = keep.length / perim;
-      if (thick < 0.8 || thick > 6) break;
+      if (thick < 0.8 || thick > 12) break;
       // 四角空测试：圆不碰包围盒四角；矩形/多边形必占角
       const cq = Math.max(3, Math.floor(Math.min(w, h) / 8));
       let corner = false;
@@ -332,12 +363,13 @@ export function extractView(px, opts = {}) {
       if (corner) break;
       const cx = (x0 + x1 + 1) / 2, cy = (y0 + y1 + 1) / 2, r = (w + h) / 4;
       circles.push({ cx: cx / cs, cy: cy / cs, r: r / cs });
-      // 剥掉本环（含线厚）像素，继续内环
-      const band = Math.max(2.5, thick + 1);
-      pix = keep.filter((j) => {
+      // 剥掉本环像素，重取最大连通块（甩掉粘连的直边残段），继续检内圆
+      const band = Math.max(2.5, Math.min(thick, 6) + 1);
+      const peeled = keep.filter((j) => {
         const x = j % W, y = (j / W) | 0;
         return Math.abs(Math.hypot(x - cx, y - cy) - r) > band;
       });
+      pix = largestComp(peeled, W, H);
     }
   }
 
