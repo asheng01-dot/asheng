@@ -65,10 +65,11 @@ function strokes(runs, cs, o) {
       // 只与“几乎同范围”的游程合并（线宽聚簇）；虚线短划不得并入长实线
       if (overlap >= 0.6 * Math.max(cand.e - cand.s, r.e - r.s)) { g = cand; break; }
     }
-    if (!g) els.push({ c0: r.c, c1: r.c, s: r.s, e: r.e });
+    if (!g) els.push({ c0: r.c, c1: r.c, s: r.s, e: r.e, runs: [r] });
     else {
       g.c0 = Math.min(g.c0, r.c); g.c1 = Math.max(g.c1, r.c);
       g.s = Math.min(g.s, r.s); g.e = Math.max(g.e, r.e);
+      g.runs.push(r);
     }
   }
   els.sort((a, b) => (a.c0 + a.c1) - (b.c0 + b.c1) || a.s - b.s);
@@ -90,12 +91,17 @@ function strokes(runs, cs, o) {
       } else break;
     }
     let c0 = Infinity, c1 = -Infinity;
-    for (const e of chain) { c0 = Math.min(c0, e.c0); c1 = Math.max(c1, e.c1); }
+    const allRuns = [];
+    for (const e of chain) {
+      c0 = Math.min(c0, e.c0); c1 = Math.max(c1, e.c1);
+      for (const r of e.runs) allRuns.push(r);
+    }
     out.push({
       c0, c1,
       s: chain[0].s,
       e: chain[chain.length - 1].e,
       dashed: chain.length >= o.dashCountMin,
+      runs: allRuns,
     });
   }
   return out;
@@ -121,37 +127,6 @@ function mergeSegs(list) {
     if (cur) out.push({ orient, coord: +coord, a: cur[0], b: cur[1] });
   }
   return out;
-}
-
-/** 像素索引数组 → 最大 8-连通块 */
-function largestComp(pix, W, H) {
-  if (pix.length < 2) return pix;
-  const set = new Set(pix);
-  const seen = new Set();
-  let best = [];
-  for (const start of pix) {
-    if (seen.has(start)) continue;
-    const comp = [];
-    const st = [start];
-    seen.add(start);
-    while (st.length) {
-      const j = st.pop();
-      comp.push(j);
-      const x = j % W, y = (j / W) | 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx, yy = y + dy;
-          if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
-          const n = yy * W + xx;
-          if (seen.has(n) || !set.has(n)) continue;
-          seen.add(n);
-          st.push(n);
-        }
-      }
-    }
-    if (comp.length > best.length) best = comp;
-  }
-  return best;
 }
 
 /**
@@ -180,17 +155,24 @@ export function extractView(px, opts = {}) {
   const vStrokes = strokes(vRuns, cs, o);   // c = 列 x
 
   // 曲线检测：统计未被任何横/竖笔画覆盖的线像素占比（圆弧=大量斜向像素）
+  // 注：必须按“原始游程”逐像素标记，不能用合并后笔画的包围矩形——
+  //     相邻行的短游程合并后 s..e 跨度被撑大，矩形会把整片弧区误判为直边覆盖。
   let linePx = 0;
   for (let i = 0; i < N; i++) if (line[i]) linePx++;
   const covered = new Uint8Array(N);
-  for (const st of hStrokes) {
-    for (let c = st.c0; c <= st.c1; c++)
-      for (let t = st.s; t < st.e; t++) covered[c * W + t] = 1;
-  }
-  for (const st of vStrokes) {
-    for (let c = st.c0; c <= st.c1; c++)
-      for (let t = st.s; t < st.e; t++) covered[t * W + c] = 1;
-  }
+  const markRuns = (strokesList, vertical, mask, shouldMark) => {
+    for (const st of strokesList) {
+      for (const r of st.runs) {
+        if (!shouldMark(st, r)) continue;
+        for (let t = r.s; t < r.e; t++) {
+          const idx = vertical ? t * W + r.c : r.c * W + t;
+          if (idx >= 0 && idx < N) mask[idx] = 1;
+        }
+      }
+    }
+  };
+  markRuns(hStrokes, false, covered, () => true);
+  markRuns(vStrokes, true, covered, () => true);
   let covPx = 0;
   for (let i = 0; i < N; i++) if (line[i] && covered[i]) covPx++;
   const curveRatio = linePx ? 1 - covPx / linePx : 0;
@@ -285,98 +267,250 @@ export function extractView(px, opts = {}) {
     }
   }
 
-  // —— 圆检测：线像素连通块 → 去掉穿越的中心线 → 环状测试（周长≈πd）——
-  const comp2 = new Int32Array(N).fill(-1);
-  const comps = [];
+  // —— 圆检测 v2（残差弧法）——
+  // 未被横/竖笔画覆盖的线像素 = 斜向/弧像素（中心线、粘连直边本就是笔画，天然不入残差）；
+  // 弧连通块 → 三点定圆（弦两端 + 弧顶）→ 同圆聚类 → 「圆周被线像素覆盖率」验收。
+  // 不再要求连通块纯度：真实底图里圆与中心线/直边粘成一整块是常态（旧法在此全灭）。
+  // 残差 = 未被「长笔画」或「虚线笔画」覆盖的线像素。
+  //   - 长笔画 ≥minSeg：直边 / 尺寸线 / 剖面线，不含圆弧信息；
+  //   - 虚线笔画：点划中心线（短划链），若不剔除会沿中心线把残差连到图像边缘，拟合被拉飞；
+  //   - 留下的正是圆弧被分解出的短弦笔画（短且非虚线）。
+  const coveredExcl = new Uint8Array(N);
+  const longRun = (r) => (r.e - r.s) >= o.minSeg * cs;
+  markRuns(hStrokes, false, coveredExcl, (st, r) => st.dashed || longRun(r));
+  markRuns(vStrokes, true, coveredExcl, (st, r) => st.dashed || longRun(r));
+  // —— 圆检测 v3：法向投票定圆心 + 距离直方图定半径 + 覆盖率/法向一致性验收 ——
+  // 为什么不用"逐弧拟合"：一段 50~70° 的短弧在数学上无法唯一确定半径
+  // （r=33 的圆可在 0.8px 内贴合 r=40 弧的 57° 段），实测会把 r=40 拟成 33。
+  // 为什么还要法向一致性：粗线圆环上存在"内切于环带"的伪圆（同心双圆的对角处必然出现），
+  // 它能骗过覆盖率检验，但其支撑像素的法向指向别处 → 用法向对齐率否决。
+  const diag = [];   // o.debug 时输出候选与验收细节（调参用）
+  const residual = new Uint8Array(N);
+  const resPix = [];
   for (let i = 0; i < N; i++) {
-    if (comp2[i] >= 0 || !line[i]) continue;
-    const id = comps.length;
-    const pix = [];
-    const st = [i];
-    comp2[i] = id;
-    while (st.length) {
-      const j = st.pop();
-      pix.push(j);
-      const x = j % W, y = (j / W) | 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx, yy = y + dy;
-          if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
-          const n = yy * W + xx;
-          if (comp2[n] >= 0 || !line[n]) continue;
-          comp2[n] = id;
-          st.push(n);
-        }
-      }
-    }
-    comps.push(pix);
+    if (line[i] && !coveredExcl[i]) { residual[i] = 1; resPix.push(i); }
   }
   const circles = [];
-  for (let pix0 of comps) {
-    let pix = pix0;
-    // 剥环迭代：外圆检出后剥掉该环像素，继续检同心内圆（最多 3 层）
-    for (let iter = 0; iter < 3 && pix.length >= 30; iter++) {
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const j of pix) {
-        const x = j % W, y = (j / W) | 0;
-        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-      }
-      // 去掉穿越中心线（两端伸出包围盒 ≥0.8 格的长笔画）
-      const keep = [];
-      for (const j of pix) {
-        const x = j % W, y = (j / W) | 0;
-        let onCenter = false;
-        for (const st of hStrokes) {
-          if (y >= st.c0 && y <= st.c1 && st.s < x0 - 0.8 * cs && st.e > x1 + 0.8 * cs) { onCenter = true; break; }
+  const minR = Math.max(6, 1.0 * cs);                       // 半径下限（≈1 格）
+  const maxR = Math.max(minR + 4, 0.55 * Math.min(W, H));   // 半径上限
+  if (resPix.length >= 40) {
+    // 1) 每个残差像素用 7×7 邻域 PCA 估切向（最大方差方向）→ 法向（切向+90°）
+    const nrm = new Float32Array(N * 2);   // 0,0 = 未算出
+    const nb = [];
+    for (const p0 of resPix) {
+      const px = p0 % W, py = (p0 / W) | 0;
+      nb.length = 0;
+      for (let dy = -3; dy <= 3; dy++) {
+        const yy = py + dy;
+        if (yy < 0 || yy >= H) continue;
+        for (let dx = -3; dx <= 3; dx++) {
+          const xx = px + dx;
+          if (xx < 0 || xx >= W) continue;
+          if (!residual[yy * W + xx]) continue;
+          nb.push([xx - px, yy - py]);
         }
-        if (!onCenter) {
-          for (const st of vStrokes) {
-            if (x >= st.c0 && x <= st.c1 && st.s < y0 - 0.8 * cs && st.e > y1 + 0.8 * cs) { onCenter = true; break; }
+      }
+      if (nb.length < 6) continue;
+      let sxx = 0, sxy = 0, syy = 0;
+      for (const [dx, dy] of nb) { sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+      const tanA = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      nrm[p0 * 2] = Math.cos(tanA + Math.PI / 2);
+      nrm[p0 * 2 + 1] = Math.sin(tanA + Math.PI / 2);
+    }
+    // 2) 沿 ±法向投票（每个圆心的票来自同一圆各段弧的共同指向）
+    const acc = new Float32Array(N);
+    const sampleStep = resPix.length > 5000 ? Math.ceil(resPix.length / 5000) : 1;
+    for (let k = 0; k < resPix.length; k += sampleStep) {
+      const p0 = resPix[k];
+      const nx = nrm[p0 * 2], ny = nrm[p0 * 2 + 1];
+      if (!nx && !ny) continue;
+      const px = p0 % W, py = (p0 / W) | 0;
+      for (let t = minR; t <= maxR; t += 1.5) {
+        const a1 = Math.round(py + ny * t) * W + Math.round(px + nx * t);
+        if (a1 >= 0 && a1 < N) acc[a1] += 1;
+        const a2 = Math.round(py - ny * t) * W + Math.round(px - nx * t);
+        if (a2 >= 0 && a2 < N) acc[a2] += 1;
+      }
+    }
+    // 3) 3×3 平滑后取局部极大 = 圆心候选
+    const sm = new Float32Array(N);
+    let accMax = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        let v = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= H) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= W) continue;
+            v += acc[yy * W + xx];
           }
         }
-        if (!onCenter) keep.push(j);
+        sm[y * W + x] = v;
+        if (v > accMax) accMax = v;
       }
-      if (keep.length < 30) break;
-      x0 = Infinity; x1 = -Infinity; y0 = Infinity; y1 = -Infinity;
-      for (const j of keep) {
-        const x = j % W, y = (j / W) | 0;
-        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-      }
-      const w = x1 - x0 + 1, h = y1 - y0 + 1;
-      if (w < 12 || h < 12) break;
-      const aspect = w / h;
-      if (aspect < 0.8 || aspect > 1.25) break;
-      // 线厚比放宽到 12：真实底图线粗、环上常粘连直边；多边形靠四角测试排除
-      const perim = Math.PI * (w + h) / 2;
-      const thick = keep.length / perim;
-      if (thick < 0.8 || thick > 12) break;
-      // 四角空测试：圆不碰包围盒四角；矩形/多边形必占角
-      const cq = Math.max(3, Math.floor(Math.min(w, h) / 8));
-      let corner = false;
-      for (const j of keep) {
-        const x = j % W, y = (j / W) | 0;
-        const dx = Math.min(x - x0, x1 - x), dy = Math.min(y - y0, y1 - y);
-        if (dx <= cq && dy <= cq) { corner = true; break; }
-      }
-      if (corner) break;
-      const cx = (x0 + x1 + 1) / 2, cy = (y0 + y1 + 1) / 2, r = (w + h) / 4;
-      circles.push({ cx: cx / cs, cy: cy / cs, r: r / cs });
-      // 剥掉本环像素，重取最大连通块（甩掉粘连的直边残段），继续检内圆
-      const band = Math.max(2.5, Math.min(thick, 6) + 1);
-      const peeled = keep.filter((j) => {
-        const x = j % W, y = (j / W) | 0;
-        return Math.abs(Math.hypot(x - cx, y - cy) - r) > band;
-      });
-      pix = largestComp(peeled, W, H);
     }
+    const centers = [];
+    if (accMax > 0) {
+      // 阈值不能太狠：小圆（内孔）票数远少于大圆，靠后面的验收兜底
+      const thr = accMax * 0.22;
+      for (let y = 2; y < H - 2; y++) {
+        for (let x = 2; x < W - 2; x++) {
+          const v = sm[y * W + x];
+          if (v < thr) continue;
+          let isMax = true;
+          for (let dy = -2; dy <= 2 && isMax; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              if (!dx && !dy) continue;
+              if (sm[(y + dy) * W + (x + dx)] > v) { isMax = false; break; }
+            }
+          }
+          if (isMax) centers.push({ cx: x, cy: y, v });
+        }
+      }
+      centers.sort((a, b) => b.v - a.v);
+      centers.length = Math.min(centers.length, 12);
+    }
+    // 4) 每个圆心做距离直方图 → 半径峰
+    const rCands = [];
+    for (const c of centers) {
+      const hist = new Float32Array(W + 2);
+      for (const p of resPix) {
+        const x = p % W, y = (p / W) | 0;
+        const d = Math.hypot(x - c.cx, y - c.cy);
+        if (d < minR || d > maxR) continue;
+        hist[Math.round(d)] += 1;
+      }
+      const hs = new Float32Array(W + 2);   // ±1 窗平滑（3px 粗线会跨两三个 bin）
+      for (let b = 1; b < W; b++) hs[b] = hist[b - 1] + hist[b] + hist[b + 1];
+      let hmax = 0;
+      for (let b = 1; b < W; b++) if (hs[b] > hmax) hmax = hs[b];
+      if (hmax < 18) continue;
+      const rThr = Math.max(12, hmax * 0.12);   // 同心小孔票数天然远低于外圆
+      const mine = [];
+      for (let b = 2; b < W - 1; b++) {
+        if (hs[b] < rThr) continue;
+        if (hs[b] < hs[b - 1] || hs[b] < hs[b + 1]) continue;
+        mine.push({ cx: c.cx, cy: c.cy, r: b, votes: hs[b] });
+      }
+      // 每个圆心最多取 4 个最强半径峰：精修要对全部残差像素遍历，候选太多会拖慢
+      mine.sort((p, q) => q.votes - p.votes);
+      for (const m of mine.slice(0, 4)) rCands.push(m);
+    }
+    // 5) 用环带内残差像素做几何精修（修正 ±1px 量化偏差）
+    function refineCircle(cx0, cy0, r0) {
+      let cx = cx0, cy = cy0, r = r0;
+      for (let it = 0; it < 12; it++) {
+        let a00 = 0, a01 = 0, a02 = 0, a11 = 0, a12 = 0, a22 = 0;
+        let b0 = 0, b1 = 0, b2 = 0, n = 0;
+        for (const p of resPix) {
+          const x = p % W, y = (p / W) | 0;
+          const dx = x - cx, dy = y - cy;
+          const dist = Math.hypot(dx, dy);
+          if (Math.abs(dist - r) > 2.5 || dist < 1e-6) continue;
+          const d = dist - r;
+          const j0 = -dx / dist, j1 = -dy / dist, j2 = -1;
+          a00 += j0 * j0; a01 += j0 * j1; a02 += j0 * j2;
+          a11 += j1 * j1; a12 += j1 * j2; a22 += j2 * j2;
+          b0 -= j0 * d; b1 -= j1 * d; b2 -= j2 * d;
+          n++;
+        }
+        if (n < 20) break;
+        const mu = 1e-3 * (a00 + a11 + a22);
+        const m00 = a00 + mu, m11 = a11 + mu, m22 = a22 + mu;
+        const det = m00 * (m11 * m22 - a12 * a12) - a01 * (a01 * m22 - a12 * a02) + a02 * (a01 * a12 - m11 * a02);
+        if (Math.abs(det) < 1e-12) break;
+        const dcx = (b0 * (m11 * m22 - a12 * a12) - a01 * (b1 * m22 - a12 * b2) + a02 * (b1 * a12 - m11 * b2)) / det;
+        const dcy = (m00 * (b1 * m22 - a12 * b2) - b0 * (a01 * m22 - a12 * a02) + a02 * (a01 * b2 - b1 * a02)) / det;
+        const dr = (m00 * (m11 * b2 - a12 * b1) - a01 * (a01 * b2 - a12 * b0) + b0 * (a01 * a12 - m11 * a02)) / det;
+        if (!isFinite(dcx) || !isFinite(dcy) || !isFinite(dr)) break;
+        cx += dcx; cy += dcy; r += dr;
+        if (Math.hypot(dcx, dcy) < 0.05 && Math.abs(dr) < 0.05) break;
+      }
+      return { cx, cy, r };
+    }
+    const refined = rCands.map((c) => ({ ...refineCircle(c.cx, c.cy, c.r), votes: c.votes }));
+    // 6) 合并重复（圆心/半径都接近），保留票数高者
+    refined.sort((a, b) => b.votes - a.votes);
+    const uniq = [];
+    for (const c of refined) {
+      if (uniq.some((k) => Math.hypot(k.cx - c.cx, k.cy - c.cy) <= 0.35 * cs && Math.abs(k.r - c.r) <= 0.35 * cs)) continue;
+      uniq.push(c);
+    }
+    // 7) 验收：整圈覆盖率 + 扇区覆盖 + 法向一致性（否决"内切于环带"的伪圆）
+    const candsOk = [];
+    for (const k of uniq) {
+      if (k.r < minR || k.r > maxR) continue;
+      const T = 72;
+      let hit = 0;
+      const hitBin = new Uint8Array(24);
+      for (let t = 0; t < T; t++) {
+        const ang = (t / T) * Math.PI * 2;
+        const x = Math.round(k.cx + Math.cos(ang) * k.r), y = Math.round(k.cy + Math.sin(ang) * k.r);
+        let ok = false;
+        for (let dy = -2; dy <= 2 && !ok; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= H) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= W) continue;
+            if (line[yy * W + xx]) { ok = true; break; }
+          }
+        }
+        if (ok) { hit++; hitBin[Math.floor(t / T * 24)] = 1; }
+      }
+      const cov = hit / T;
+      let sectors = 0;
+      for (let b = 0; b < 24; b++) sectors += hitBin[b];
+      // 法向一致性：真圆的支撑像素法向都指向圆心；伪圆（内切环带）法向指向别处
+      let sup = 0, graded = 0, aligned = 0;
+      for (const p of resPix) {
+        const x = p % W, y = (p / W) | 0;
+        const dx = x - k.cx, dy = y - k.cy;
+        const d = Math.hypot(dx, dy);
+        if (Math.abs(d - k.r) > 2.0 || d < 1e-6) continue;
+        sup++;
+        const nx = nrm[p * 2], ny = nrm[p * 2 + 1];
+        if (!nx && !ny) continue;
+        graded++;
+        if (Math.abs((dx / d) * nx + (dy / d) * ny) >= 0.85) aligned++;
+      }
+      const alignRate = graded ? aligned / graded : 1;
+      const okc = cov >= 0.55 && sectors >= 16 && sup >= 20 && alignRate >= 0.7;
+      diag.push({
+        cx: +k.cx.toFixed(1), cy: +k.cy.toFixed(1), r: +k.r.toFixed(1),
+        votes: Math.round(k.votes), cov: +cov.toFixed(2), sectors,
+        sup, align: +alignRate.toFixed(2), ok: okc,
+      });
+      if (okc) candsOk.push({ cx: k.cx, cy: k.cy, r: k.r, votes: k.votes });
+    }
+    // 8) 否决「内切/外切重合」伪圆：粗线圆环上，任何圆都会与环带的某条边近似内切，
+    //    切点附近弧与法向几乎完全一致，几何检验无法区分 → 用切合性语义：
+    //    两圆中心距 ≈ |r1−r2|（内切）或 ≈ r1+r2（外切）时二者弧重合，保留票高者。
+    candsOk.sort((a, b) => b.votes - a.votes);
+    const kept = [];
+    for (const c of candsOk) {
+      let dup = false;
+      for (const k of kept) {
+        const d = Math.hypot(k.cx - c.cx, k.cy - c.cy);
+        if (Math.abs(d - Math.abs(k.r - c.r)) < 0.35 * cs || Math.abs(d - (k.r + c.r)) < 0.35 * cs) { dup = true; break; }
+      }
+      if (!dup) kept.push(c);
+    }
+    for (const c of kept) circles.push({ cx: c.cx / cs, cy: c.cy / cs, r: c.r / cs });
   }
-
   // 曲线判定 = 三证据合一：未覆盖像素占比 / 短弦笔画占比 / 圆检测命中
   const hasCurves = curveRatio > o.curveThresh || shortRatio > (o.shortThresh ?? 0.22) || circles.length > 0;
 
-  return { solid, dashed, sil, regions: regionCells.filter((r) => r.size >= 1), curveRatio, shortRatio, hasCurves, circles };
+  const out = { solid, dashed, sil, regions: regionCells.filter((r) => r.size >= 1), curveRatio, shortRatio, hasCurves, circles, linePx };
+  if (o.debug) {
+    out.diag = diag;
+    out.residualMask = residual;   // 1 = 参与圆检测的残差像素
+    out.hStrokes = hStrokes.map((st) => ({ dashed: st.dashed, c0: st.c0, c1: st.c1, s: st.s, e: st.e, runs: st.runs.length }));
+    out.vStrokes = vStrokes.map((st) => ({ dashed: st.dashed, c0: st.c0, c1: st.c1, s: st.s, e: st.e, runs: st.runs.length }));
+  }
+  return out;
 }
 
 /** 线段集合 → 单元边集合（"h|y|x" / "v|x|y"）；兼容 {orient,coord,a,b} 与 {x1,y1,x2,y2} 两种格式 */

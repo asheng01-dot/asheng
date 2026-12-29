@@ -5,11 +5,12 @@
 // ============================================================
 
 import { DN, reconstructHull, rayCells, boxesFromVoxels } from './core/reconstruct.js';
-import { boxesToVoxels, voxelBounds } from './core/model.js';
+import { boxesToVoxels, voxelBounds, cylVoxels } from './core/model.js';
 import { computeAllViews, computeViewLines } from './core/projection.js';
 import { composeSheet } from './core/svgview.js';
 import { extractView } from './core/lines.js';
 import { interpret, matchScore, viewSegsToCanvas } from './core/interpret.js';
+import { autoCyls } from './core/autoholes.js';
 
 const S = 10;                 // 画布格像素
 const SIZE = DN * S;          // 画布边长
@@ -19,6 +20,7 @@ const VIEW_NAMES = { front: '主视图', top: '俯视图', left: '左视图' };
 export function createDrawMode(hooks) {
   const masks = { front: new Set(), top: new Set(), left: new Set() };
   let carve = new Set();
+  let cyls = [];          // 由圆检测生成的圆柱基元（多为减法=孔），与涂色重建结果合体
   let tool = 'paint';
   let selected = 'front';
   const underlays = { front: null, top: null, left: null };
@@ -149,25 +151,40 @@ export function createDrawMode(hooks) {
   }
 
   // ---------- 重建与反馈 ----------
+  /** 把圆柱基元施加到体素上（加料并集 / 打孔删格） */
+  function applyCyls(vox) {
+    if (!cyls.length) return vox;
+    const out = new Set(vox);
+    for (const c of cyls) {
+      const cv = cylVoxels(c);
+      if (c.op === 'sub') { for (const k of cv) out.delete(k); }
+      else { for (const k of cv) out.add(k); }
+    }
+    return out;
+  }
+
   function reconstruct() {
     result = reconstructHull(masks, carve);
+    const shown = applyCyls(result.voxels);   // 显示/校验用：轮廓解 − 孔
     for (const v of VIEWS) drawView(v);
-    hooks.onVoxels(result.voxels);
+    hooks.onVoxels(shown);
+    if (hooks.onCyls) hooks.onCyls(cyls);
 
-    const views = computeAllViews(result.voxels);
+    const views = computeAllViews(shown);
     const { svg } = composeSheet(views, { cell: 7, showGuides: false, margin: 14 });
     $('draw-sheet').innerHTML = svg;
 
     const overN = result.stats.over, underN = result.stats.under;
     let statsHtml =
-      `实体 <b>${result.stats.voxels}</b> 体素` +
+      `实体 <b>${shown.size}</b> 体素` +
+      (cyls.length ? ` · <span class="chip chip-curve">⭘${cyls.length} 圆柱</span>` : '') +
       (overN ? ` · <span class="chip chip-over">矛盾 ${overN} 格</span>` : '') +
       (underN ? ` · <span class="chip chip-under">自动推导 ${underN} 格</span>` : '');
     // 线匹配徽章（识别过底图的视图）
     const active = {};
     for (const vv of VIEWS) if (extracted[vv]) active[vv] = extracted[vv];
-    if (Object.keys(active).length && result.voxels.size) {
-      const ms = matchScore(result.voxels, active, masks);
+    if (Object.keys(active).length && shown.size) {
+      const ms = matchScore(shown, active, masks);
       for (const vv of VIEWS) {
         if (extracted[vv] && extracted[vv].hasCurves) {
           statsHtml += ` · <span class="chip chip-curve">${VIEW_NAMES[vv]}曲面·仅剪影</span>`;
@@ -210,6 +227,7 @@ export function createDrawMode(hooks) {
   function pushHistory() {
     history.push({
       f: [...masks.front], t: [...masks.top], l: [...masks.left], c: [...carve],
+      y: cyls.map((c) => ({ ...c })),
     });
     if (history.length > 60) history.shift();
   }
@@ -218,6 +236,7 @@ export function createDrawMode(hooks) {
     if (!s) return;
     masks.front = new Set(s.f); masks.top = new Set(s.t); masks.left = new Set(s.l);
     carve = new Set(s.c);
+    cyls = (s.y || []).map((c) => ({ ...c }));
     reconstruct();
   }
 
@@ -410,7 +429,7 @@ export function createDrawMode(hooks) {
     return true;
   }
 
-  /** 对所有已提取的视图跑自动解释（孔/挖近半/挖远半 假设搜索） */
+  /** 对所有已提取的视图跑自动解释（孔/挖近半/挖远半 假设搜索），并**自动**套用推断出的孔 */
   function runInterpret() {
     const active = {};
     for (const v of VIEWS) if (extracted[v]) active[v] = extracted[v];
@@ -419,14 +438,21 @@ export function createDrawMode(hooks) {
     const r = interpret(active);
     for (const v of VIEWS) if (active[v]) masks[v] = new Set(r.masks[v]);
     carve = new Set(r.carve);
+    // 一步到位：自动从圆/虚线对推孔，不需要用户再点 ⭘
+    const hull = reconstructHull(masks, carve);
+    const auto = autoCyls(hull, active, masks, DN);
+    cyls = auto.cyls;
     reconstruct();
     const bad = Object.entries(r.per).filter(([, p]) => p.sym > 0 || !p.silOk);
     const curved = VIEWS.filter((v) => extracted[v] && extracted[v].hasCurves);
     if (curved.length) {
       $('draw-hint').innerHTML =
-        `⚠ 检测到<b>曲面（圆弧/圆柱）</b>：${curved.map((v) => VIEW_NAMES[v]).join('、')}。曲面视图只参与剪影约束，阶梯三维<b>仅供参考</b>。` +
-        `正确姿势：点含圆视图标题栏的 <b>⭘</b> 把检测到的圆转成圆柱基元（圆心未涂色自动判为孔），` +
-        `再切「搭积木」补平面部分（底座/立板）——三视图即画<b>真圆弧</b>；相贯线暂不支持`;
+        `✓ 已自动重建（含曲面）。` +
+        (auto.notes.length
+          ? `自动推断出 <b>${auto.cyls.length}</b> 个孔：${auto.notes.join('；')}。`
+          : '未推断出孔。') +
+        `若某个孔不该有，按 <b>撤销</b> 即可回退；需要加实心圆柱请切「搭积木」用圆柱笔刷。` +
+        (bad.length ? `\n仍对不上的视图：${bad.map(([v]) => VIEW_NAMES[v]).join('、')}` : '');
     } else {
       $('draw-hint').innerHTML = bad.length
         ? `🪄 已自动解释，但 <b>${bad.map(([v]) => VIEW_NAMES[v]).join('、')}</b> 仍有线对不上（Δ=差异线数）：对照青色提取线与深色模型线，用 涂/擦/挖/补 微调`
@@ -458,7 +484,13 @@ export function createDrawMode(hooks) {
     else $('draw-hint').innerHTML = '没识别到轮廓：检查底图对齐与清晰度';
   });
 
-  // ⭘：把检测到的圆转成圆柱基元（送入搭积木编辑器）
+  // ⭘：把检测到的圆转成圆柱基元
+  // 判定语义（关键）：看「圆内部是否已涂色」——
+  //   内部已涂色 → 这个圆就是该视图的外轮廓，涂色已经表达了它，再加实心圆柱只会把模型封顶 → 跳过；
+  //   内部未涂色 → 它是孔/凹腔 → 生成减法圆柱，沿该视图的视线方向贯穿。
+  // 旧实现用"圆心那一格是否涂色"判断，且一律贯穿整个包围盒，导致按一下就封顶。
+  const AXIS_OF = { front: 'z', top: 'y', left: 'x' };
+  const AXIS_NAME = { x: '长度', y: '高度', z: '深度' };
   document.querySelectorAll('[data-circ]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const v = btn.dataset.circ;
@@ -468,23 +500,49 @@ export function createDrawMode(hooks) {
         return;
       }
       const b = voxelBounds(result.voxels);
-      const AXIS = { front: 'z', top: 'y', left: 'x' };
-      const axis = AXIS[v];
-      const list = ex.circles.map((c) => {
+      const axis = AXIS_OF[v];
+      const holes = [];
+      const skipped = [];
+      for (const c of ex.circles) {
         const u = c.cx;
         const vv = v === 'top' ? c.cy : DN - 1 - c.cy;
+        // 圆内部（0.7r 以内）的涂色比例
+        const rr = Math.max(1, c.r * 0.7);
+        const R = Math.ceil(rr);
+        let inside = 0, painted = 0;
+        for (let du = -R; du <= R; du++) {
+          for (let dv = -R; dv <= R; dv++) {
+            if (du * du + dv * dv > rr * rr) continue;
+            inside++;
+            if (masks[v].has(`${Math.round(u) + du},${Math.round(vv) + dv}`)) painted++;
+          }
+        }
+        if (!inside || painted / inside >= 0.5) { skipped.push(c); continue; }
         let c1, c2;
         if (axis === 'z') { c1 = u; c2 = vv; }        // (x, y)
         else if (axis === 'y') { c1 = u; c2 = vv; }   // (x, z)
         else { c1 = vv; c2 = u; }                     // (y, z)
         const a0 = axis === 'x' ? b.i0 : axis === 'y' ? b.j0 : b.k0;
         const a1 = axis === 'x' ? b.i1 : axis === 'y' ? b.j1 : b.k1;
-        const op = masks[v].has(`${Math.round(u)},${Math.round(vv)}`) ? 'add' : 'sub';
-        return { axis, a0, a1, c1, c2, r: c.r, op };
-      });
-      hooks.onCyls(list);
+        // 同心重复圆去重（同轴、圆心≈、半径≈）
+        const dup = holes.some((h) => h.axis === axis
+          && Math.abs(h.c1 - c1) <= 0.4 && Math.abs(h.c2 - c2) <= 0.4 && Math.abs(h.r - c.r) <= 0.4);
+        if (dup) continue;
+        holes.push({ axis, a0, a1, c1, c2, r: c.r, op: 'sub' });
+      }
+      if (!holes.length) {
+        $('draw-hint').innerHTML =
+          `⭘ 检测到 <b>${ex.circles.length}</b> 个圆，但圆内部都已涂色 → 判定为<b>外轮廓</b>（已由涂色表达），` +
+          `不做加料圆柱（否则会把模型封顶）。需要实心圆柱请切「搭积木」页签用<b>圆柱笔刷</b>手动加`;
+        return;
+      }
+      pushHistory();
+      cyls = holes.slice();
+      reconstruct();
       $('draw-hint').innerHTML =
-        `⭘ 已按${VIEW_NAMES[v]}的 ${list.length} 个圆生成圆柱基元（圆心未涂色者判为孔）。切到「搭积木」页签可查看/编辑，三视图将画<b>真圆弧</b>`;
+        `⭘ 已生成 <b>${holes.length}</b> 个<b>减法圆柱（孔）</b>，沿${AXIS_NAME[axis]}贯穿；` +
+        (skipped.length ? `另有 ${skipped.length} 个圆内部已涂色，判为外轮廓已跳过。` : '') +
+        `三维里孔已挖出，三视图会显示孔的虚线；点「→ 生成积木」可带圆柱一起进入编辑器`;
     });
   });
   $('ul-set').addEventListener('click', () => uploadTo(selected));
@@ -519,6 +577,7 @@ export function createDrawMode(hooks) {
     pushHistory();
     for (const v of VIEWS) masks[v].clear();
     carve = new Set();
+    cyls = [];
     reconstruct();
   });
   $('draw-load').addEventListener('click', () => {
@@ -526,7 +585,8 @@ export function createDrawMode(hooks) {
       $('draw-hint').innerHTML = '还没有实体——先在视图上涂色';
       return;
     }
-    hooks.onLoadBoxes(boxesFromVoxels(result.voxels));
+    // 积木取轮廓解（不含孔），圆柱（孔）单独带过去，编辑器里 = 积木 ∪ 圆柱 − 孔
+    hooks.onLoadBoxes(boxesFromVoxels(result.voxels), cyls.map((c) => ({ ...c })));
   });
 
   // ---------- 演示 ----------
@@ -596,6 +656,7 @@ export function createDrawMode(hooks) {
     if (!fn) return;
     pushHistory();
     for (const v of VIEWS) masks[v].clear();
+    cyls = [];
     fn();
     reconstruct();
     e.target.value = '';

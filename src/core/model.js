@@ -46,15 +46,18 @@ export function boxCellRange(b) {
   };
 }
 
-/** 积木列表 → 体素集合（并集） */
+/** 积木列表 → 体素集合（按顺序：op!=='sub' 加料，op==='sub' 挖掉） */
 export function boxesToVoxels(boxes) {
   const vox = new Set();
   for (const b of boxes) {
     const { i0, i1, j0, j1, k0, k1 } = boxCellRange(b);
+    const sub = b.op === 'sub';
     for (let i = i0; i < i1; i++)
       for (let j = j0; j < j1; j++)
-        for (let k = k0; k < k1; k++)
-          vox.add(key(i, j, k));
+        for (let k = k0; k < k1; k++) {
+          if (sub) vox.delete(key(i, j, k));
+          else vox.add(key(i, j, k));
+        }
   }
   return vox;
 }
@@ -131,13 +134,32 @@ export function cylVoxels(cy) {
   return out;
 }
 
-/** 积木 + 圆柱（加/减）→ 最终体素集合 */
+/** 积木 + 圆柱（加/减）→ 最终体素集合
+ *  顺序语义：先把所有「加料」（积木 ∪ 圆柱）并起来，再统一减去所有「减料」。
+ *  这样「圆柱本体 + 矩形挖槽」不会因为先后顺序被重新填满。 */
 export function evalSolid(boxes, cyls) {
-  const vox = boxesToVoxels(boxes || []);
+  const vox = new Set();
+  for (const b of boxes || []) {
+    if (b.op === 'sub') continue;
+    const { i0, i1, j0, j1, k0, k1 } = boxCellRange(b);
+    for (let i = i0; i < i1; i++)
+      for (let j = j0; j < j1; j++)
+        for (let k = k0; k < k1; k++) vox.add(key(i, j, k));
+  }
   for (const cy of cyls || []) {
-    const cv = cylVoxels(cy);
-    if (cy.op === 'sub') { for (const s of cv) vox.delete(s); }
-    else { for (const s of cv) vox.add(s); }
+    if (cy.op === 'sub') continue;
+    for (const s of cylVoxels(cy)) vox.add(s);
+  }
+  for (const b of boxes || []) {
+    if (b.op !== 'sub') continue;
+    const { i0, i1, j0, j1, k0, k1 } = boxCellRange(b);
+    for (let i = i0; i < i1; i++)
+      for (let j = j0; j < j1; j++)
+        for (let k = k0; k < k1; k++) vox.delete(key(i, j, k));
+  }
+  for (const cy of cyls || []) {
+    if (cy.op !== 'sub') continue;
+    for (const s of cylVoxels(cy)) vox.delete(s);
   }
   return vox;
 }

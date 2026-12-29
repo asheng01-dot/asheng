@@ -154,11 +154,18 @@ export function createScene(container, callbacks) {
     new THREE.MeshBasicMaterial({ color: 0x27ae60, transparent: true, opacity: 0.32, depthWrite: false })
   );
   ghost.visible = false;
-  ghost.add(new THREE.LineSegments(
+  const ghostEdges = new THREE.LineSegments(
     new THREE.EdgesGeometry(ghost.geometry),
     new THREE.LineBasicMaterial({ color: 0x14652f })
-  ));
+  );
+  ghost.add(ghostEdges);
   scene.add(ghost);
+  /** 预览色：加料=绿，挖槽=红 */
+  function setGhostOp(op) {
+    ghost.material.color.setHex(op === 'sub' ? 0xe74c3c : 0x27ae60);
+    ghost.material.opacity = op === 'sub' ? 0.22 : 0.32;
+    ghostEdges.material.color.setHex(op === 'sub' ? 0xb03024 : 0x14652f);
+  }
 
   const delBox = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
@@ -386,6 +393,7 @@ export function createScene(container, callbacks) {
     setCutFace,
     setMode(m) { mode = m; applyMode(); },
     setCylMode(on) { cylMode = !!on; ghost.visible = false; },
+    setGhostOp,
     setBrush(b) { brush = { ...brush, ...b }; },
     snapCam,
     domElement: dom,

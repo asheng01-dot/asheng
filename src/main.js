@@ -69,6 +69,19 @@ const EXAMPLES = [
       { axis: 'x', a0: 0, a1: 8, c1: 5, c2: 3, r: 1, op: 'sub' },
     ],
   },
+  // 真题形：圆底板 ∪ 横置圆柱 − 贯通矩形槽 − 同轴横孔
+  //   主视图 = U 形；左视图 = 拱形 + 实线圆（横孔）；俯视图 = 大圆 + 两根条（圆柱被槽切开的两半）+ 小圆
+  {
+    id: 'archslot', name: '拱形座（圆底板+横置圆柱+U槽+横孔）',
+    boxes: [
+      { x: 3.5, y: 1, z: 0, w: 3, h: 4.5, d: 10, op: 'sub' },   // 贯通矩形槽 → 主视图 U
+    ],
+    cyls: [
+      { axis: 'y', a0: 0, a1: 2, c1: 10, c2: 10, r: 10, op: 'add' },   // 圆底板 ⌀10，高 1
+      { axis: 'x', a0: 1, a1: 19, c1: 4, c2: 10, r: 7, op: 'add' },    // 横置圆柱 r3.5，轴心离地 2
+      { axis: 'x', a0: 1, a1: 19, c1: 4, c2: 10, r: 3, op: 'sub' },    // 同轴横孔 r1.5（完整落在拱内）
+    ],
+  },
   { id: 'empty', name: '空白（自己搭）', boxes: [] },
 ];
 
@@ -81,6 +94,7 @@ const state = {
   showHidden: true,
   showGuides: true,
   brush: { fw: 2, fh: 2, fd: 2 }, // 格数（0.5 单位）
+  boxBrush: { op: 'add' },        // 长方体笔刷：add 加料 / sub 挖槽
   section: { on: false, axis: 'x', c: 3, dir: 1 },
   cylMode: false,
   cylBrush: { axis: 'z', r: 2, len: 4, op: 'add' },
@@ -102,6 +116,7 @@ const scene = createScene($('viewport'), {
     const b = clampBox(boxWorld);
     if (!b) return;
     pushHistory();
+    if (state.boxBrush.op === 'sub') b.op = 'sub';
     state.boxes.push(b);
     recompute();
   },
@@ -376,6 +391,17 @@ $('cyl-op').addEventListener('click', () => {
   b.textContent = state.cylBrush.op === 'add' ? '加料' : '打孔';
   b.classList.toggle('active', state.cylBrush.op === 'sub');
 });
+// 积木笔刷：加料 / 挖槽（减法长方体，用来切 U 形槽、台阶槽）
+$('box-op').addEventListener('click', () => {
+  state.boxBrush.op = state.boxBrush.op === 'add' ? 'sub' : 'add';
+  const b = $('box-op');
+  b.textContent = state.boxBrush.op === 'add' ? '加料' : '挖槽';
+  b.classList.toggle('active', state.boxBrush.op === 'sub');
+  scene.setGhostOp(state.boxBrush.op);
+  hintEl.innerHTML = state.boxBrush.op === 'sub'
+    ? '<b>挖槽</b>：按所选尺寸拉出的长方体是<b>减法</b>（红框预览）——用来切 U 形槽/凹口。再点一次「挖槽」回到加料'
+    : HINTS[state.mode];
+});
 for (const [sel, def, units] of [['cyl-r', 1, [0.5, 1, 1.5, 2, 2.5, 3]], ['cyl-len', 2, [1, 2, 3, 4, 6, 8]]]) {
   const el = $(sel);
   for (const u of units) {
@@ -432,13 +458,14 @@ const draw = createDrawMode({
     if (document.body.dataset.mode === 'draw') applySection(voxels);
   },
   onCyls(list) {
-    pushHistory();
-    state.cyls.push(...list);
-    recompute();
+    // 画三视图页签自己会把圆柱施加到体素上并显示，这里只同步到编辑器状态，
+    // 不能 recompute()——那会用「积木+圆柱」覆盖掉画布的三维显示
+    state.cyls = list.map((c) => ({ ...c }));
   },
-  onLoadBoxes(boxes) {
+  onLoadBoxes(boxes, cyls) {
     pushHistory();
     state.boxes = boxes;
+    state.cyls = (cyls || []).map((c) => ({ ...c }));
     setTab('build');
     recompute();
     scene.snapCam('iso');
